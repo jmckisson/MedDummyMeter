@@ -1,0 +1,1 @@
+MedDummyMeter.Window:Toggle()

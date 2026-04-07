@@ -1,0 +1,34 @@
+[
+
+       {
+              "name": "dm",
+              "isActive": "yes",
+              "isFolder": "no",
+              "regex": "^/dm$"
+       },
+       {
+              "name": "dmTest",
+              "isActive": "yes",
+              "isFolder": "no",
+              "regex": "^/dmtest$"
+       },
+       {
+              "name": "dmStart",
+              "isActive": "yes",
+              "isFolder": "no",
+              "regex": "^/dmstart$"
+       },
+       {
+              "name": "dmEnd",
+              "isActive": "yes",
+              "isFolder": "no",
+              "regex": "^/dmend$"
+       },
+       {
+              "name": "dmReport",
+              "isActive": "yes",
+              "isFolder": "no",
+              "regex": "^/dmreport$"
+       }
+
+]

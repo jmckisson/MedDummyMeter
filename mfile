@@ -1,0 +1,9 @@
+{
+       "package": "MedDummyMeter",
+       "title": "Medievia Dummy Damage Meter",
+       "description": "Damage Meter for Medievia Target Dummies",
+       "version": "0.1",
+       "author": "Kymbahl",
+       "icon": "",
+       "outputFile": true
+}

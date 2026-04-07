@@ -1,0 +1,710 @@
+-----------------------------------------------------------------------------------------------
+-- MedDummyMeter - Damage Meter for Medievia
+-- Receives combat events via GMCP and tracks damage done per skill/target
+-----------------------------------------------------------------------------------------------
+
+local clock = os.clock
+local format = string.format
+local max = math.max
+local pairs = pairs
+local table = table
+
+-----------------------------------------------------------------------------------------------
+-- Module Definition
+-----------------------------------------------------------------------------------------------
+MedDummyMeter = MedDummyMeter or {}
+
+MedDummyMeter.version = "__VERSION__"
+
+-- Damage type constants and colors
+MedDummyMeter.eDamageType = {
+    melee     = "melee",
+    spell     = "spell",
+    ranged    = "ranged",
+    elemental = "elemental",
+}
+
+MedDummyMeter.kDamageTypeColor = {
+    melee     = {255, 128, 0},    -- orange
+    spell     = {0, 128, 255},    -- blue
+    ranged    = {0, 200, 80},     -- green
+    elemental = {200, 50, 200},   -- purple
+}
+
+MedDummyMeter.kColorSelf    = {255, 192, 0}   -- gold, for totals
+MedDummyMeter.kColorDefault = {128, 128, 128}  -- grey fallback
+
+-- Class colors
+MedDummyMeter.kClassColor = {
+    Warrior   = {255, 77, 77},     -- red
+    Cleric    = {140, 255, 102},   -- green
+    Mage      = {102, 224, 255},   -- blue
+    Thief     = {255, 255, 77},    -- yellow
+}
+
+
+-----------------------------------------------------------------------------------------------
+-- Skill Entry
+-----------------------------------------------------------------------------------------------
+local function NewSkillEntry(name)
+    return {
+        name = name,
+        total = 0,
+        castCount = 0,
+        critCount = 0,
+        totalCrit = 0,
+        avg = 0,
+        avgCrit = 0,
+        max = 0,
+        min = nil,
+        dmgType = nil,
+    }
+end
+
+
+-----------------------------------------------------------------------------------------------
+-- Round Entry (per-player, per-round stats)
+-----------------------------------------------------------------------------------------------
+local function NewRoundEntry(roundNum)
+    return {
+        round = roundNum,
+        hits = 0,
+        damage = 0,
+        skills = {},   -- [skillName] = {count, damage}
+    }
+end
+
+
+-----------------------------------------------------------------------------------------------
+-- Player (simplified ActorProto)
+-----------------------------------------------------------------------------------------------
+local Player = {}
+Player.__index = Player
+
+function Player:new(strName)
+    local o = setmetatable({}, self)
+    o.strName = strName
+    o.damageDone = 0
+    o.damageOut = {}       -- [skillName] = SkillEntry
+    o.damaged = {}         -- [targetName] = totalDamage
+    o.rounds = {}          -- [roundNum] = RoundEntry
+    o.firstAction = nil
+    o.lastAction = nil
+    return o
+end
+
+function Player:GetActiveTime()
+    local t = 0
+    if self.firstAction then
+        t = self.lastAction - self.firstAction
+    end
+    return max(1, t)
+end
+
+function Player:UpdateActiveTime()
+    local now = clock()
+    if not self.firstAction then
+        self.firstAction = now
+    end
+    self.lastAction = now
+end
+
+function Player:GetSkill(skillName)
+    if not self.damageOut[skillName] then
+        self.damageOut[skillName] = NewSkillEntry(skillName)
+    end
+    return self.damageOut[skillName]
+end
+
+function Player:GetRound(roundNum)
+    if not self.rounds[roundNum] then
+        self.rounds[roundNum] = NewRoundEntry(roundNum)
+    end
+    return self.rounds[roundNum]
+end
+
+function Player:RecordRoundHit(roundNum, skillName, nAmount)
+    local rd = self:GetRound(roundNum)
+    rd.hits = rd.hits + 1
+    rd.damage = rd.damage + nAmount
+    if not rd.skills[skillName] then
+        rd.skills[skillName] = {count = 0, damage = 0}
+    end
+    rd.skills[skillName].count = rd.skills[skillName].count + 1
+    rd.skills[skillName].damage = rd.skills[skillName].damage + nAmount
+end
+
+MedDummyMeter.Player = Player
+
+
+-----------------------------------------------------------------------------------------------
+-- Log (combat session)
+-----------------------------------------------------------------------------------------------
+local Log = {}
+Log.__index = Log
+
+function Log:new(name)
+    local o = setmetatable({}, self)
+    o.name = name or "Current"
+    o.start = 0
+    o.stop = 0
+    o.combat_length = 0
+    o.players = {}    -- [strName] = Player
+    o.currentRound = 0   -- 0 = before first Round message
+    o.totalRounds = 0
+    return o
+end
+
+function Log:Start()
+    self.start = clock()
+    self.stop = 0
+end
+
+function Log:Stop()
+    if self.start > 0 then
+        self.stop = clock()
+        self.combat_length = self.stop - self.start
+    end
+end
+
+function Log:IsActive()
+    return self.start > 0 and self.stop == 0
+end
+
+function Log:GetCombatLength()
+    if self:IsActive() then
+        return clock() - self.start
+    end
+    return max(1, self.combat_length)
+end
+
+function Log:GetTimeString()
+    return MedDummyMeter:SecondsToString(self:GetCombatLength())
+end
+
+function Log:GetPlayer(strName)
+    if not self.players[strName] then
+        self.players[strName] = Player:new(strName)
+    end
+    return self.players[strName]
+end
+
+MedDummyMeter.Log = Log
+
+
+-----------------------------------------------------------------------------------------------
+-- State
+-----------------------------------------------------------------------------------------------
+MedDummyMeter.log = nil           -- current Log
+MedDummyMeter.logHistory = {}     -- past logs (most recent first)
+MedDummyMeter.bInCombat = false
+MedDummyMeter.timerUpdateId = nil
+MedDummyMeter.eventHandlers = {}
+
+
+-----------------------------------------------------------------------------------------------
+-- Initialization
+-----------------------------------------------------------------------------------------------
+function MedDummyMeter:Init()
+
+    -- Fresh log
+    self:NewLog()
+
+    -- Register GMCP event handlers
+    self:RegisterEvents()
+
+    -- Create the UI window
+    if self.Window then
+        self.Window:Init(self)
+    else
+        echo("\nError, self.Window not defined\n")
+    end
+end
+
+
+function MedDummyMeter:NewLog()
+    -- Archive current log if it has data
+    if self.log and self.log.start > 0 then
+        self.log:Stop()
+        table.insert(self.logHistory, 1, self.log)
+        -- Keep last 30 logs
+        while #self.logHistory > 30 do
+            table.remove(self.logHistory)
+        end
+    end
+    self.log = Log:new("Current")
+end
+
+
+function MedDummyMeter:GetLog()
+    return self.log
+end
+
+
+function MedDummyMeter:RegisterEvents()
+    -- Clean up old handlers
+    for _, id in ipairs(self.eventHandlers) do
+        killAnonymousEventHandler(id)
+    end
+    self.eventHandlers = {}
+
+    local id
+
+    id = registerAnonymousEventHandler("gmcp.Event.Combat.Damage", function()
+        MedDummyMeter:OnCombatDamage()
+    end)
+    table.insert(self.eventHandlers, id)
+
+    id = registerAnonymousEventHandler("gmcp.Event.Combat.Round", function()
+        MedDummyMeter:OnCombatRound()
+    end)
+    table.insert(self.eventHandlers, id)
+
+    id = registerAnonymousEventHandler("gmcp.Event.Combat.Start", function()
+        MedDummyMeter:OnCombatStart()
+    end)
+    table.insert(self.eventHandlers, id)
+
+    id = registerAnonymousEventHandler("gmcp.Event.Combat.End", function()
+        MedDummyMeter:OnCombatEnd()
+    end)
+    table.insert(self.eventHandlers, id)
+end
+
+
+-----------------------------------------------------------------------------------------------
+-- GMCP Event Handlers
+-----------------------------------------------------------------------------------------------
+function MedDummyMeter:OnCombatStart()
+    local data = gmcp.Event.Combat.Start
+    if not data then return end
+
+    if not self.log:IsActive() then
+        self.log:Start()
+        self.bInCombat = true
+        self:StartUpdateTimer()
+    end
+end
+
+
+function MedDummyMeter:OnCombatRound()
+    -- Auto-start combat if not already active
+    if not self.log:IsActive() then
+        self.log:Start()
+        self.bInCombat = true
+        self:StartUpdateTimer()
+    end
+
+    self.log.currentRound = self.log.currentRound + 1
+    self.log.totalRounds = self.log.currentRound
+end
+
+
+function MedDummyMeter:OnCombatEnd()
+    local data = gmcp.Event.Combat.End
+    if not data then return end
+
+    if self.log:IsActive() then
+        self.log:Stop()
+        self.bInCombat = false
+        self:StopUpdateTimer()
+
+        -- Final refresh
+        if self.Window then
+            self.Window:Refresh()
+        end
+    end
+end
+
+
+function MedDummyMeter:OnCombatDamage()
+    local data = gmcp.Event.Combat.Damage
+    if not data then return end
+
+    local strSource = data.source or "Unknown"
+    local strTarget = data.target or "Unknown"
+    local strSkill  = data.skill or "Unknown"
+    local nAmount   = tonumber(data.amount) or 0
+    local strType   = data.type or "melee"
+    local bCritical = data.critical or false
+    local nOverkill = tonumber(data.overkill) or 0
+    local strClass  = data.srcClass
+
+    -- Auto-start combat if not already active
+    if not self.log:IsActive() then
+        self.log:Start()
+        self.bInCombat = true
+        self:StartUpdateTimer()
+    end
+
+    -- Set encounter name from first target
+    if self.log.name == "Current" then
+        self.log.name = strTarget
+    end
+
+    -- Get or create player
+    local player = self.log:GetPlayer(strSource)
+    player:UpdateActiveTime()
+
+    if strClass then
+        player.strClass = strClass
+    end
+
+    -- Update totals
+    player.damageDone = player.damageDone + nAmount
+    player.damaged[strTarget] = (player.damaged[strTarget] or 0) + nAmount
+
+    -- Update skill entry
+    local skill = player:GetSkill(strSkill)
+    self:TallySkill(skill, nAmount, strType, bCritical)
+
+    -- Track per-round data
+    player:RecordRoundHit(self.log.currentRound, strSkill, nAmount)
+
+    if self.Window then
+        self.Window:Refresh()
+    end
+end
+
+
+-----------------------------------------------------------------------------------------------
+-- Skill Tallying
+-----------------------------------------------------------------------------------------------
+function MedDummyMeter:TallySkill(skill, nAmount, strType, bCritical)
+    skill.castCount = skill.castCount + 1
+
+    if not skill.dmgType then
+        skill.dmgType = strType
+    end
+
+    if nAmount > 0 then
+        skill.total = skill.total + nAmount
+
+        if bCritical then
+            skill.critCount = skill.critCount + 1
+            skill.totalCrit = skill.totalCrit + nAmount
+            skill.avgCrit = skill.totalCrit / skill.critCount
+        end
+
+        skill.avg = skill.total / skill.castCount
+
+        if nAmount > skill.max then
+            skill.max = nAmount
+        end
+
+        if not skill.min or nAmount < skill.min then
+            skill.min = nAmount
+        end
+    end
+end
+
+
+-----------------------------------------------------------------------------------------------
+-- Display Timer
+-----------------------------------------------------------------------------------------------
+function MedDummyMeter:StartUpdateTimer()
+    self:StopUpdateTimer()
+    self.timerUpdateId = tempTimer(0.1, function()
+        MedDummyMeter:OnUpdateTimer()
+    end, true) -- repeating
+end
+
+function MedDummyMeter:StopUpdateTimer()
+    if self.timerUpdateId then
+        killTimer(self.timerUpdateId)
+        self.timerUpdateId = nil
+    end
+end
+
+function MedDummyMeter:OnUpdateTimer()
+    -- Update the elapsed time display
+    if self.Window and self.Window.wndMain then
+        self.Window:UpdateTimer()
+    end
+end
+
+
+-----------------------------------------------------------------------------------------------
+-- List Generators (return display data for Window)
+-----------------------------------------------------------------------------------------------
+
+--- Get overall damage done list (one entry per player in the form)
+-- @return tList, nTotal
+function MedDummyMeter:GetOverallList()
+    local log = self:GetLog()
+    if not log then return {}, 0 end
+
+    local tList = {}
+    local nMax = 0
+    local nTotal = 0
+
+    -- Find max for bar scaling and sum total
+    for _, player in pairs(log.players) do
+        if player.damageDone > nMax then nMax = player.damageDone end
+        nTotal = nTotal + player.damageDone
+    end
+
+    -- Build list entries
+    for _, player in pairs(log.players) do
+        local nActorTime = player:GetActiveTime()
+        local color = (player.strClass and self.kClassColor[player.strClass]) or self.kColorSelf
+        table.insert(tList, {
+            name = player.strName,
+            amount = player.damageDone,
+            dps = player.damageDone / nActorTime,
+            progress = nMax > 0 and (player.damageDone / nMax) or 0,
+            color = color,
+            text = self:FormatAmountDPS(player.damageDone, nActorTime),
+            playerName = player.strName,
+        })
+    end
+
+    -- Sort descending by amount
+    table.sort(tList, function(a, b) return a.amount > b.amount end)
+
+    return tList, nTotal
+end
+
+
+--- Get skill breakdown list for a specific player
+-- @param strPlayerName The player name to show skills for
+-- @return tList, nTotal
+function MedDummyMeter:GetSkillBreakdown(strPlayerName)
+    local log = self:GetLog()
+    if not log then return {}, 0 end
+
+    local player = log.players[strPlayerName]
+    if not player then return {}, 0 end
+
+    local nTime = player:GetActiveTime()
+    local tList = {}
+    local nMax = 0
+
+    -- Find max for bar scaling
+    for skillName, skill in pairs(player.damageOut) do
+        if skill.total > nMax then nMax = skill.total end
+    end
+
+    -- Build list entries
+    for skillName, skill in pairs(player.damageOut) do
+        local color = self.kDamageTypeColor[skill.dmgType] or self.kColorDefault
+        table.insert(tList, {
+            name = skillName,
+            amount = skill.total,
+            dps = skill.total / nTime,
+            progress = nMax > 0 and (skill.total / nMax) or 0,
+            color = color,
+            text = self:FormatAmountDPS(skill.total, nTime),
+            skill = skill,
+        })
+    end
+
+    -- Sort descending by amount
+    table.sort(tList, function(a, b) return a.amount > b.amount end)
+
+    return tList, player.damageDone
+end
+
+
+-- Get skill detail for a single skill
+-- @param skill SkillEntry table
+-- @return tList of stat rows
+function MedDummyMeter:GetSkillDetail(skill)
+    if not skill then return {} end
+
+    local tList = {}
+    local pctCrit = skill.castCount > 0 and (skill.critCount / skill.castCount * 100) or 0
+
+    table.insert(tList, {name = "Total Damage", text = self:FormatAmount(skill.total)})
+    table.insert(tList, {name = "Cast Count", text = format("%d", skill.castCount)})
+    table.insert(tList, {name = "Average", text = format("%.1f", skill.avg)})
+    table.insert(tList, {name = "Crit Count / Rate", text = format("%d (%.1f%%)", skill.critCount, pctCrit)})
+
+    if skill.critCount > 0 then
+        table.insert(tList, {name = "Crit Avg", text = format("%.1f", skill.avgCrit)})
+    end
+
+    if skill.min and skill.max then
+        table.insert(tList, {name = "Min / Max", text = format("%s / %s",
+            self:FormatAmount(skill.min), self:FormatAmount(skill.max))})
+    end
+
+    return tList
+end
+
+
+--- Get per-round breakdown for a specific player
+-- @param strPlayerName The player name
+-- @return tList, nTotal
+function MedDummyMeter:GetRoundBreakdown(strPlayerName)
+    local log = self:GetLog()
+    if not log then return {}, 0 end
+
+    local player = log.players[strPlayerName]
+    if not player then return {}, 0 end
+
+    local tList = {}
+    local nMax = 0
+
+    -- Find max damage in any round for bar scaling
+    for roundNum, rd in pairs(player.rounds) do
+        if rd.damage > nMax then nMax = rd.damage end
+    end
+
+    -- Build list entries
+    for roundNum, rd in pairs(player.rounds) do
+        local label = roundNum == 0 and "Pre-round" or format("Round %d", roundNum)
+        local color = roundNum == 0 and self.kColorDefault or self.kColorSelf
+        table.insert(tList, {
+            name = label,
+            amount = rd.damage,
+            progress = nMax > 0 and (rd.damage / nMax) or 0,
+            color = color,
+            text = format("%s (%d hits)", self:FormatAmount(rd.damage), rd.hits),
+            roundNum = roundNum,
+            roundEntry = rd,
+            playerName = strPlayerName,
+        })
+    end
+
+    -- Sort by round number
+    table.sort(tList, function(a, b) return a.roundNum < b.roundNum end)
+
+    return tList, player.damageDone
+end
+
+
+--- Get detail for a single round (skills used in that round)
+-- @param strPlayerName The player name
+-- @param roundNum The round number
+-- @return tList of stat rows
+function MedDummyMeter:GetRoundDetail(strPlayerName, roundNum)
+    local log = self:GetLog()
+    if not log then return {} end
+
+    local player = log.players[strPlayerName]
+    if not player then return {} end
+
+    local rd = player.rounds[roundNum]
+    if not rd then return {} end
+
+    local tList = {}
+
+    local label = roundNum == 0 and "Pre-round" or format("Round %d", roundNum)
+    table.insert(tList, {name = label, text = format("%d hits, %s damage", rd.hits, self:FormatAmount(rd.damage))})
+
+    -- List each skill used in this round
+    for skillName, info in pairs(rd.skills) do
+        table.insert(tList, {
+            name = "  " .. skillName,
+            text = format("%dx  %s", info.count, self:FormatAmount(info.damage)),
+        })
+    end
+
+    return tList
+end
+
+
+--- Get round summary stats for a player (avg hits/round, avg damage/round, etc.)
+-- @param strPlayerName The player name
+-- @return tList of stat rows
+function MedDummyMeter:GetRoundStats(strPlayerName)
+    local log = self:GetLog()
+    if not log then return {} end
+
+    local player = log.players[strPlayerName]
+    if not player then return {} end
+
+    local tList = {}
+    local totalHits = 0
+    local totalDmg = 0
+    local roundCount = 0
+    local maxHits = 0
+    local maxDmg = 0
+    local minHits = nil
+    local multiHitRounds = 0
+
+    for _, rd in pairs(player.rounds) do
+        -- Skip pre-round (round 0) for per-round averages
+        if rd.round > 0 then
+            roundCount = roundCount + 1
+            totalHits = totalHits + rd.hits
+            totalDmg = totalDmg + rd.damage
+            if rd.hits > maxHits then maxHits = rd.hits end
+            if rd.damage > maxDmg then maxDmg = rd.damage end
+            if not minHits or rd.hits < minHits then minHits = rd.hits end
+            if rd.hits > 1 then multiHitRounds = multiHitRounds + 1 end
+        end
+    end
+
+    table.insert(tList, {name = "Rounds Tracked", text = format("%d", roundCount)})
+
+    if roundCount > 0 then
+        table.insert(tList, {name = "Avg Hits/Round", text = format("%.1f", totalHits / roundCount)})
+        table.insert(tList, {name = "Avg Damage/Round", text = self:FormatAmount(totalDmg / roundCount)})
+        table.insert(tList, {name = "Max Hits in Round", text = format("%d", maxHits)})
+        table.insert(tList, {name = "Max Damage in Round", text = self:FormatAmount(maxDmg)})
+        table.insert(tList, {name = "Min Hits in Round", text = format("%d", minHits or 0)})
+        local multiPct = multiHitRounds / roundCount * 100
+        table.insert(tList, {name = "Multi-hit Rounds", text = format("%d (%.0f%%)", multiHitRounds, multiPct)})
+    end
+
+    -- Include pre-round if it exists
+    local preRound = player.rounds[0]
+    if preRound then
+        table.insert(tList, {name = "Pre-round Hits", text = format("%d (%s)", preRound.hits, self:FormatAmount(preRound.damage))})
+    end
+
+    return tList
+end
+
+
+-----------------------------------------------------------------------------------------------
+-- Formatters
+-----------------------------------------------------------------------------------------------
+function MedDummyMeter:FormatAmount(n)
+    if n >= 1000000 then
+        return format("%.2fM", n / 1000000)
+    elseif n >= 1000 then
+        return format("%.1fK", n / 1000)
+    else
+        return format("%d", n)
+    end
+end
+
+
+function MedDummyMeter:FormatAmountDPS(nAmount, nTime)
+    return format("%s (%s/s)", self:FormatAmount(nAmount), self:FormatAmount(nAmount / nTime))
+end
+
+
+function MedDummyMeter:SecondsToString(nSec)
+    if nSec >= 60 then
+        return format("%dm:%.0fs", math.floor(nSec / 60), nSec % 60)
+    else
+        return format("%.1fs", nSec)
+    end
+end
+
+
+-----------------------------------------------------------------------------------------------
+-- Clear / Reset
+-----------------------------------------------------------------------------------------------
+function MedDummyMeter:Clear()
+    self:StopUpdateTimer()
+    self.bInCombat = false
+    self:NewLog()
+    self.log = Log:new("Current")
+    if self.Window then
+        self.Window:Refresh()
+        self.Window:UpdateTimer()
+    end
+end
+
+
+-----------------------------------------------------------------------------------------------
+-- Bootstrap
+-----------------------------------------------------------------------------------------------
+-- Window script initializes after this one, alow it time to to its stuff before
+-- we init
+tempTimer(.1, [[MedDummyMeter:Init()]])
