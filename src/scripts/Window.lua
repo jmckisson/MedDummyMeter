@@ -24,6 +24,7 @@ local kRowHeight = 22
 
 -- Mode constants
 local MODE_OVERALL = "overall"
+local MODE_FIGHT_HISTORY = "fight_history"
 local MODE_SKILLS = "skills"
 local MODE_SKILL_DETAIL = "skill_detail"
 local MODE_ROUNDS = "rounds"
@@ -149,6 +150,7 @@ function Window:CreateWidgets()
     ]], kHeaderBg))
     self.btnReport:echo("Rpt", nil, "c9")
     self.btnReport:setClickCallback("MedDummyMeter_OnReport")
+    self.btnReport:setToolTip("Report current encounter to terminal", 0)
 
     -- Clear button
     self.btnClear = Geyser.Label:new({
@@ -164,6 +166,7 @@ function Window:CreateWidgets()
     ]], kHeaderBg))
     self.btnClear:echo("Clr", nil, "c9")
     self.btnClear:setClickCallback("MedDummyMeter_OnClear")
+    self.btnClear:setToolTip("Clear all combat data", 0)
 
     -- Close button
     self.btnClose = Geyser.Label:new({
@@ -179,6 +182,7 @@ function Window:CreateWidgets()
     ]], kHeaderBg))
     self.btnClose:echo("X", nil, "c9")
     self.btnClose:setClickCallback("MedDummyMeter_OnClose")
+    self.btnClose:setToolTip("Close window", 0)
 
     -- List area (VBox for rows)
     self.wndList = Geyser.VBox:new({
@@ -216,6 +220,7 @@ function Window:CreateWidgets()
     }, self.wndFooter)
     self.lblMode:setStyleSheet(footerCSS .. "padding-left: 6px;")
     self.lblMode:echo("Damage Done", nil, "l8")
+    self.lblMode:setToolTip("Current view, right-click to go back", 0)
 
     -- Page prev button
     self.btnPrev = Geyser.Label:new({
@@ -227,6 +232,7 @@ function Window:CreateWidgets()
     self.btnPrev:setStyleSheet(footerBtnCSS)
     self.btnPrev:echo("<", nil, "c8")
     self.btnPrev:setClickCallback("MedDummyMeter_OnPagePrev")
+    self.btnPrev:setToolTip("Previous page", 0)
 
     -- Page indicator
     self.lblPage = Geyser.Label:new({
@@ -248,6 +254,7 @@ function Window:CreateWidgets()
     self.btnNext:setStyleSheet(footerBtnCSS)
     self.btnNext:echo(">", nil, "c8")
     self.btnNext:setClickCallback("MedDummyMeter_OnPageNext")
+    self.btnNext:setToolTip("Next page", 0)
 
     -- Total label (right side of footer)
     self.lblTotal = Geyser.Label:new({
@@ -277,6 +284,8 @@ function Window:Refresh()
 
     if self.mode == MODE_OVERALL then
         self:DisplayOverall()
+    elseif self.mode == MODE_FIGHT_HISTORY then
+        self:DisplayFightHistory()
     elseif self.mode == MODE_SKILLS then
         self:DisplaySkills()
     elseif self.mode == MODE_SKILL_DETAIL then
@@ -317,6 +326,30 @@ function Window:DisplayOverall()
         if entry and entry.playerName then
             self.selectedPlayerName = entry.playerName
             self:PushMode(MODE_SKILLS)
+            self:Refresh()
+        end
+    end)
+end
+
+
+function Window:DisplayFightHistory()
+    local tList, nFights = self.meter:GetFightListEntries()
+
+    self.lblMode:echo(format("Fights (%d)", nFights), nil, "l8")
+    self.lblTotal:echo("", nil, "r8")
+    self.lblEncounter:echo("Fight History", nil, "l9")
+
+    if #tList == 0 then
+        self:ClearRows()
+        self:UpdatePagination()
+        return
+    end
+
+    self:BuildGaugeRows(tList, function(index)
+        local entry = tList[index]
+        if entry and entry.log then
+            self.meter:SetViewedLog(entry.log)
+            self:PopMode()
             self:Refresh()
         end
     end)
@@ -580,8 +613,7 @@ function Window:RenderGaugeSlice(startIdx, endIdx)
     local nExisting = #self.rows
 
     local goBack = function()
-        MedDummyMeter.Window:PopMode()
-        MedDummyMeter.Window:Refresh()
+        MedDummyMeter.Window:GoBack()
     end
 
     -- Remove excess rows
@@ -671,8 +703,7 @@ function Window:RenderStatSlice(startIdx, endIdx)
     self.pageType = pageType
 
     local goBack = function()
-        MedDummyMeter.Window:PopMode()
-        MedDummyMeter.Window:Refresh()
+        MedDummyMeter.Window:GoBack()
     end
 
     for row = 1, endIdx - startIdx + 1 do
@@ -785,6 +816,29 @@ function Window:PushMode(newMode)
 end
 
 
+-- Right-click / back gesture. From MODE_OVERALL this pushes up to fight history;
+-- from anywhere else it pops back through the mode stack.
+function Window:GoBack()
+    if self.mode == MODE_OVERALL then
+        self:PushMode(MODE_FIGHT_HISTORY)
+    else
+        self:PopMode()
+    end
+    self:Refresh()
+end
+
+
+function Window:ResetToOverall()
+    self:ClearRows()
+    self.mode = MODE_OVERALL
+    self.modeStack = {}
+    self.selectedPlayerName = nil
+    self.selectedSkill = nil
+    self.selectedRoundNum = nil
+    self.currentPage = 1
+end
+
+
 function Window:PopMode()
     self:ClearRows()
     self.currentPage = 1
@@ -857,7 +911,8 @@ end
 -- Global Button Callbacks
 -----------------------------------------------------------------------------------------------
 function MedDummyMeter_OnClear()
-    MedDummyMeter:Clear()
+    local bAll = (MedDummyMeter.Window.mode == MODE_FIGHT_HISTORY)
+    MedDummyMeter:Clear(bAll)
 end
 
 function MedDummyMeter_OnReport()
@@ -878,8 +933,7 @@ end
 
 function MedDummyMeter_OnFooterRelease(event)
     if event and event.button == "RightButton" then
-        MedDummyMeter.Window:PopMode()
-        MedDummyMeter.Window:Refresh()
+        MedDummyMeter.Window:GoBack()
     end
 end
 

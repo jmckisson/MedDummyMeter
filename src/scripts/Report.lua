@@ -229,17 +229,72 @@ end
 
 
 -----------------------------------------------------------------------------------------------
+-- Fight History Report - one-line summary per fight
+-----------------------------------------------------------------------------------------------
+function MedDummyMeter:ReportFightHistory()
+    local fights = self:GetFightList()
+    if #fights == 0 then
+        decho("\n<255,128,0>No fights recorded.\n")
+        return
+    end
+
+    decho("\n<255,255,255><b>--- Fight History (" .. #fights .. ") ---</b>" .. reset() .. "\n")
+    separator()
+
+    for i, log in ipairs(fights) do
+        local nTotal = 0
+        local topPlayer, topDmg = nil, 0
+        for _, player in pairs(log.players) do
+            nTotal = nTotal + player.damageDone
+            if player.damageDone > topDmg then
+                topDmg = player.damageDone
+                topPlayer = player
+            end
+        end
+
+        local timeStr = log.startTime and os.date("%m/%d %H:%M", log.startTime) or "--/-- --:--"
+        local durStr = self:SecondsToString(log:GetCombatLength())
+        local viewedMark = (log == self.viewedLog) and "*" or " "
+        local liveMark = (log == self.log) and "  (Live)" or ""
+
+        local topName = topPlayer and topPlayer.strName or ""
+        local topClass = topPlayer and topPlayer.strClass
+        local classColor = (topClass and self.kClassColor[topClass]) or self.kColorSelf
+
+        decho(format("  <200,200,200>%s %d. <255,255,200>%-16s" .. reset()
+            .. "<160,160,160>  %s  %7s  " .. reset()
+            .. "<255,255,200>%8s" .. reset()
+            .. "  " .. colorTag(classColor) .. "%-12s" .. reset()
+            .. "<160,160,160>%s" .. reset() .. "\n",
+            viewedMark, i, log.name or "Unknown",
+            timeStr, durStr,
+            self:FormatAmount(nTotal),
+            topName,
+            liveMark))
+    end
+
+    separator()
+end
+
+
+-----------------------------------------------------------------------------------------------
 -- Context-aware report dispatch based on Window state
 -----------------------------------------------------------------------------------------------
 function MedDummyMeter:Report()
+    local win = self.Window
+    local mode = win and win.mode or "overall"
+
+    if mode == "fight_history" then
+        self:ReportFightHistory()
+        decho("\n")
+        return
+    end
+
     local log = self:GetLog()
     if not log or log.start == 0 then
         decho("\n<255,128,0>No combat data to report.\n\n")
         return
     end
-
-    local win = self.Window
-    local mode = win and win.mode or "overall"
 
     if mode == "skill_detail" then
         self:ReportSkillDetail(win.selectedPlayerName, win.selectedSkill)

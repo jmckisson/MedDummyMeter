@@ -149,6 +149,7 @@ function Log:new(name)
     o.name = name or "Current"
     o.start = 0
     o.stop = 0
+    o.startTime = nil    -- wall-clock os.time() when combat began
     o.combat_length = 0
     o.players = {}    -- [strName] = Player
     o.currentRound = 0   -- 0 = before first Round message
@@ -159,6 +160,7 @@ end
 function Log:Start()
     self.start = clock()
     self.stop = 0
+    self.startTime = os.time()
 end
 
 function Log:Stop()
@@ -196,9 +198,11 @@ MedDummyMeter.Log = Log
 -----------------------------------------------------------------------------------------------
 -- State
 -----------------------------------------------------------------------------------------------
-MedDummyMeter.log = nil           -- current Log
+MedDummyMeter.log = nil           -- current Log (write target for combat events)
+MedDummyMeter.viewedLog = nil     -- Log shown in the UI (may be current or historical)
 MedDummyMeter.logHistory = {}     -- past logs (most recent first)
 MedDummyMeter.bInCombat = false
+MedDummyMeter.bCombatEnded = false  -- set on Combat.End, cleared on next event (lazy rollover)
 MedDummyMeter.timerUpdateId = nil
 MedDummyMeter.eventHandlers = {}
 
@@ -210,6 +214,7 @@ function MedDummyMeter:Init()
 
     -- Fresh log
     self:NewLog()
+    self.viewedLog = self.log
 
     -- Register GMCP event handlers
     self:RegisterEvents()
@@ -224,21 +229,120 @@ end
 
 
 function MedDummyMeter:NewLog()
-    -- Archive current log if it has data
-    if self.log and self.log.start > 0 then
-        self.log:Stop()
-        table.insert(self.logHistory, 1, self.log)
-        -- Keep last 30 logs
-        while #self.logHistory > 30 do
-            table.remove(self.logHistory)
-        end
-    end
     self.log = Log:new("Current")
 end
 
 
+-- Archive the current log into history and start a fresh one.
+-- If the current log has no players recorded, reuse it in place instead of
+-- archiving an empty fight.
+function MedDummyMeter:RolloverLog()
+    self.bCombatEnded = false
+
+    if not self.log or self.log.start == 0 then
+        return
+    end
+
+    local hasData = false
+    for _ in pairs(self.log.players) do
+        hasData = true
+        break
+    end
+
+    if not hasData then
+        self.log.start = 0
+        self.log.stop = 0
+        self.log.startTime = nil
+        self.log.combat_length = 0
+        self.log.currentRound = 0
+        self.log.totalRounds = 0
+        self.log.name = "Current"
+        return
+    end
+
+    local wasTrackingLive = (self.viewedLog == self.log)
+    table.insert(self.logHistory, 1, self.log)
+    while #self.logHistory > 30 do
+        table.remove(self.logHistory)
+    end
+    self:NewLog()
+    if wasTrackingLive then
+        self.viewedLog = self.log
+    end
+end
+
+
 function MedDummyMeter:GetLog()
+    return self.viewedLog
+end
+
+
+function MedDummyMeter:GetCurrentLog()
     return self.log
+end
+
+
+function MedDummyMeter:SetViewedLog(log)
+    if log then
+        self.viewedLog = log
+    end
+end
+
+
+-- Returns ordered list of fights for the history view: current first (if it
+-- has data), then archived logs newest-first.
+function MedDummyMeter:GetFightList()
+    local list = {}
+    if self.log and self.log.start > 0 then
+        table.insert(list, self.log)
+    end
+    for _, log in ipairs(self.logHistory) do
+        table.insert(list, log)
+    end
+    return list
+end
+
+
+function MedDummyMeter:GetFightListEntries()
+    local fights = self:GetFightList()
+    local tList = {}
+    local nMax = 0
+
+    local totals = {}
+    for i, log in ipairs(fights) do
+        local nTotal = 0
+        for _, player in pairs(log.players) do
+            nTotal = nTotal + player.damageDone
+        end
+        totals[i] = nTotal
+        if nTotal > nMax then nMax = nTotal end
+    end
+
+    for i, log in ipairs(fights) do
+        local nTotal = totals[i]
+        local nTime = log:GetCombatLength()
+        local isLive = (log == self.log)
+        local isViewed = (log == self.viewedLog)
+
+        local label = log.name or "Current"
+        if isLive then label = label .. " (Live)" end
+        if isViewed then label = "* " .. label end
+
+        local color = isViewed and self.kColorSelf or self.kColorDefault
+
+        local timeStr = log.startTime and os.date("%m/%d %H:%M", log.startTime) or "--/-- --:--"
+
+        table.insert(tList, {
+            name = label,
+            amount = nTotal,
+            progress = nMax > 0 and (nTotal / nMax) or 0,
+            color = color,
+            text = format("%s  %s  %s", timeStr, self:SecondsToString(nTime), self:FormatAmount(nTotal)),
+            log = log,
+        })
+    end
+
+    return tList, #fights
 end
 
 
@@ -280,6 +384,10 @@ function MedDummyMeter:OnCombatStart()
     local data = gmcp.Event.Combat.Start
     if not data then return end
 
+    if self.bCombatEnded then
+        self:RolloverLog()
+    end
+
     if not self.log:IsActive() then
         self.log:Start()
         self.bInCombat = true
@@ -289,6 +397,10 @@ end
 
 
 function MedDummyMeter:OnCombatRound()
+    if self.bCombatEnded then
+        self:RolloverLog()
+    end
+
     -- Auto-start combat if not already active
     if not self.log:IsActive() then
         self.log:Start()
@@ -308,9 +420,9 @@ function MedDummyMeter:OnCombatEnd()
     if self.log:IsActive() then
         self.log:Stop()
         self.bInCombat = false
+        self.bCombatEnded = true
         self:StopUpdateTimer()
 
-        -- Final refresh
         if self.Window then
             self.Window:Refresh()
         end
@@ -330,6 +442,10 @@ function MedDummyMeter:OnCombatDamage()
     local bCritical = data.crit or false
     --local nOverkill = tonumber(data.okill) or 0
     local strClass  = data.sc
+
+    if self.bCombatEnded then
+        self:RolloverLog()
+    end
 
     -- Auto-start combat if not already active
     if not self.log:IsActive() then
@@ -449,13 +565,14 @@ function MedDummyMeter:GetOverallList()
     for _, player in pairs(log.players) do
         local nActorTime = player:GetActiveTime()
         local color = (player.strClass and self.kClassColor[player.strClass]) or self.kColorSelf
+        local pct = nTotal > 0 and (player.damageDone / nTotal * 100) or 0
         table.insert(tList, {
             name = player.strName,
             amount = player.damageDone,
             dps = player.damageDone / nActorTime,
             progress = nMax > 0 and (player.damageDone / nMax) or 0,
             color = color,
-            text = self:FormatAmountDPS(player.damageDone, nActorTime),
+            text = format("%s  %.1f%%", self:FormatAmountDPS(player.damageDone, nActorTime), pct),
             playerName = player.strName,
         })
     end
@@ -489,13 +606,14 @@ function MedDummyMeter:GetSkillBreakdown(strPlayerName)
     -- Build list entries
     for skillName, skill in pairs(player.damageOut) do
         local color = self.kDamageTypeColor[skill.dmgType] or self.kColorDefault
+        local pct = player.damageDone > 0 and (skill.total / player.damageDone * 100) or 0
         table.insert(tList, {
             name = skillName,
             amount = skill.total,
             dps = skill.total / nTime,
             progress = nMax > 0 and (skill.total / nMax) or 0,
             color = color,
-            text = self:FormatAmountDPS(skill.total, nTime),
+            text = format("%s  %.1f%%", self:FormatAmountDPS(skill.total, nTime), pct),
             skill = skill,
         })
     end
@@ -594,12 +712,13 @@ function MedDummyMeter:GetRoundBreakdown(strPlayerName)
     for roundNum, rd in pairs(player.rounds) do
         local label = roundNum == 0 and "Pre-round" or format("Round %d", roundNum)
         local color = roundNum == 0 and self.kColorDefault or self.kColorSelf
+        local pct = player.damageDone > 0 and (rd.damage / player.damageDone * 100) or 0
         table.insert(tList, {
             name = label,
             amount = rd.damage,
             progress = nMax > 0 and (rd.damage / nMax) or 0,
             color = color,
-            text = format("%s (%d hits)", self:FormatAmount(rd.damage), rd.hits),
+            text = format("%s (%dh)  %.1f%%", self:FormatAmount(rd.damage), rd.hits, pct),
             roundNum = roundNum,
             roundEntry = rd,
             playerName = strPlayerName,
@@ -729,12 +848,32 @@ end
 -----------------------------------------------------------------------------------------------
 -- Clear / Reset
 -----------------------------------------------------------------------------------------------
-function MedDummyMeter:Clear()
+-- bAll=true: clear current log and all history (invoked from fight history view).
+-- bAll=false/nil: clear only the currently viewed fight.
+function MedDummyMeter:Clear(bAll)
     self:StopUpdateTimer()
     self.bInCombat = false
-    self:NewLog()
-    self.log = Log:new("Current")
+    self.bCombatEnded = false
+
+    if bAll then
+        self.logHistory = {}
+        self:NewLog()
+        self.viewedLog = self.log
+    elseif self.viewedLog == self.log then
+        self:NewLog()
+        self.viewedLog = self.log
+    else
+        for i, log in ipairs(self.logHistory) do
+            if log == self.viewedLog then
+                table.remove(self.logHistory, i)
+                break
+            end
+        end
+        self.viewedLog = self.log
+    end
+
     if self.Window then
+        self.Window:ResetToOverall()
         self.Window:Refresh()
         self.Window:UpdateTimer()
     end
