@@ -9,8 +9,8 @@ Window.__index = Window
 
 -- Colors
 local kHeaderBg = "rgb(30,30,45)"
-local kRowBgDark = "rgb(25,25,40)"
-local kRowBgLight = "rgb(30,30,50)"
+local kRowBgDark = {start="#191928", stop="#31314e"}
+local kRowBgLight = {start="#1e1e32", stop="#393960"}
 local kTextColor = "#cccccc"
 local kTextHighlight = "#ffffff"
 local kTotalColor = "#ffc000"
@@ -54,6 +54,7 @@ end
 -- Init
 -----------------------------------------------------------------------------------------------
 function Window:Init(meter)
+    self.eventHandlers = {}
     self.meter = meter
     self.mode = MODE_OVERALL
     self.modeStack = {}
@@ -64,11 +65,18 @@ function Window:Init(meter)
     self.selectedPlayerName = nil
     self.selectedSkill = nil
     self.selectedRoundNum = nil
+    self.currentPage = 1
+    self.totalPages = 1
+    self.pageData = nil
+    self.pageClickFn = nil
+    self.pageType = nil
     -- Destroy previous window if re-initializing
     if self.wndMain then
         self.wndMain:hide()
         self.wndMain = nil
     end
+
+    self:RegisterEvents()
 
     self:CreateWidgets()
     self:Refresh()
@@ -82,7 +90,7 @@ end
 -----------------------------------------------------------------------------------------------
 function Window:CreateWidgets()
     -- Main container
-    self.wndMain = Geyser.UserWindow:new({
+    self.wndMain = Adjustable.Container:new({
         name = "Dummy Damage Meter",
         x = "50%", y = "20%",
         width = kWindowWidth .. "px",
@@ -126,6 +134,21 @@ function Window:CreateWidgets()
         border-bottom: 1px solid rgb(60,60,80);
     ]], kHeaderBg))
     self.lblTimer:echo("0.0s", nil, "c9")
+
+    -- Report button
+    self.btnReport = Geyser.Label:new({
+        name = "MedDummyMeter_BtnReport",
+        h_stretch_factor = 0.4,
+        fgColor = kTextColor,
+        fontSize = 9,
+    }, self.wndHeader)
+    self.btnReport:setStyleSheet(format([[
+        background-color: %s;
+        border-bottom: 1px solid rgb(60,60,80);
+        border-left: 1px solid rgb(60,60,80);
+    ]], kHeaderBg))
+    self.btnReport:echo("Rpt", nil, "c9")
+    self.btnReport:setClickCallback("MedDummyMeter_OnReport")
 
     -- Clear button
     self.btnClear = Geyser.Label:new({
@@ -173,6 +196,17 @@ function Window:CreateWidgets()
         height = kFooterHeight .. "px",
     }, self.wndMain)
 
+    local footerCSS = format([[
+        background-color: %s;
+        border-top: 1px solid rgb(60,60,80);
+    ]], kHeaderBg)
+
+    local footerBtnCSS = format([[
+        background-color: %s;
+        border-top: 1px solid rgb(60,60,80);
+        border-left: 1px solid rgb(60,60,80);
+    ]], kHeaderBg)
+
     -- Mode label (left side of footer)
     self.lblMode = Geyser.Label:new({
         name = "MedDummyMeter_Mode",
@@ -180,12 +214,40 @@ function Window:CreateWidgets()
         fgColor = kTextColor,
         fontSize = 8,
     }, self.wndFooter)
-    self.lblMode:setStyleSheet(format([[
-        background-color: %s;
-        border-top: 1px solid rgb(60,60,80);
-        padding-left: 6px;
-    ]], kHeaderBg))
+    self.lblMode:setStyleSheet(footerCSS .. "padding-left: 6px;")
     self.lblMode:echo("Damage Done", nil, "l8")
+
+    -- Page prev button
+    self.btnPrev = Geyser.Label:new({
+        name = "MedDummyMeter_BtnPrev",
+        h_stretch_factor = 0.3,
+        fgColor = kTextColor,
+        fontSize = 8,
+    }, self.wndFooter)
+    self.btnPrev:setStyleSheet(footerBtnCSS)
+    self.btnPrev:echo("<", nil, "c8")
+    self.btnPrev:setClickCallback("MedDummyMeter_OnPagePrev")
+
+    -- Page indicator
+    self.lblPage = Geyser.Label:new({
+        name = "MedDummyMeter_Page",
+        h_stretch_factor = 0.5,
+        fgColor = kTextColor,
+        fontSize = 8,
+    }, self.wndFooter)
+    self.lblPage:setStyleSheet(footerBtnCSS)
+    self.lblPage:echo("", nil, "c8")
+
+    -- Page next button
+    self.btnNext = Geyser.Label:new({
+        name = "MedDummyMeter_BtnNext",
+        h_stretch_factor = 0.3,
+        fgColor = kTextColor,
+        fontSize = 8,
+    }, self.wndFooter)
+    self.btnNext:setStyleSheet(footerBtnCSS)
+    self.btnNext:echo(">", nil, "c8")
+    self.btnNext:setClickCallback("MedDummyMeter_OnPageNext")
 
     -- Total label (right side of footer)
     self.lblTotal = Geyser.Label:new({
@@ -194,16 +256,16 @@ function Window:CreateWidgets()
         fgColor = kTotalColor,
         fontSize = 8,
     }, self.wndFooter)
-    self.lblTotal:setStyleSheet(format([[
-        background-color: %s;
-        border-top: 1px solid rgb(60,60,80);
-        padding-right: 6px;
-    ]], kHeaderBg))
+    self.lblTotal:setStyleSheet(footerCSS .. "padding-right: 6px;")
     self.lblTotal:echo("", nil, "r8")
 
     -- Footer right-click to go back
     self.lblMode:setReleaseCallback("MedDummyMeter_OnFooterRelease")
     self.lblTotal:setReleaseCallback("MedDummyMeter_OnFooterRelease")
+
+    self.wndMain:setTitle("Dummy Damage Meter")
+
+    self:UpdatePageControls()
 end
 
 
@@ -277,7 +339,7 @@ function Window:DisplaySkills()
             name = ">> Per-Round Breakdown",
             amount = 0,
             progress = 0,
-            color = {100, 100, 140},
+            color = {start="#64648c", stop="#64648c"},
             text = format("%d rounds", log.totalRounds),
             navTarget = MODE_ROUNDS,
         })
@@ -285,7 +347,7 @@ function Window:DisplaySkills()
             name = ">> Round Statistics",
             amount = 0,
             progress = 0,
-            color = {100, 100, 140},
+            color = {start="#64648c", stop="#64648c"},
             text = "",
             navTarget = MODE_ROUND_STATS,
         })
@@ -325,7 +387,7 @@ function Window:DisplaySkillDetail()
         return
     end
 
-    local tList = self.meter:GetSkillDetail(self.selectedSkill)
+    local tList = self.meter:GetSkillDetail(self.selectedSkill, self.selectedPlayerName)
 
     self.lblMode:echo("Skill Detail", nil, "l8")
     self.lblTotal:echo("", nil, "r8")
@@ -423,11 +485,98 @@ function Window:ClearRows()
     self.rowTargetValues = {}
     MedDummyMeter_RowLeftClickHandlers = {}
     MedDummyMeter_RowRightClickHandlers = {}
+    self.pageData = nil
+    self.pageClickFn = nil
+    self.pageType = nil
 end
 
 
 function Window:BuildGaugeRows(tList, onClickFn)
-    local nNeeded = #tList
+    self.pageData = tList
+    self.pageClickFn = onClickFn
+    self.pageType = "gauge"
+    self:UpdatePagination()
+    self:RenderCurrentPage()
+end
+
+
+function Window:BuildStatRows(tList)
+    self.pageData = tList
+    self.pageClickFn = nil
+    self.pageType = "stat"
+    self:UpdatePagination()
+    self:RenderCurrentPage()
+end
+
+
+-----------------------------------------------------------------------------------------------
+-- Pagination
+-----------------------------------------------------------------------------------------------
+function Window:GetVisibleRowCount()
+    local availHeight = self.wndList:get_height()
+    if availHeight <= 0 then
+        availHeight = kWindowHeight - kHeaderHeight - kFooterHeight
+    end
+    return math.max(1, math.floor(availHeight / kRowHeight))
+end
+
+
+function Window:UpdatePagination()
+    local total = self.pageData and #self.pageData or 0
+    local perPage = self:GetVisibleRowCount()
+    self.totalPages = math.max(1, math.ceil(total / perPage))
+    self.currentPage = math.max(1, math.min(self.currentPage, self.totalPages))
+    self:UpdatePageControls()
+end
+
+
+function Window:UpdatePageControls()
+    if not self.lblPage then return end
+    if self.totalPages > 1 then
+        self.lblPage:echo(format("%d/%d", self.currentPage, self.totalPages), nil, "c8")
+
+        if self.currentPage > 1 then
+            self.btnPrev:echo("<", nil, "c8")
+            self.btnPrev:disableClickthrough()
+        else
+            self.btnPrev:echo(" ", nil, "c8")
+            self.btnPrev:enableClickthrough()
+        end
+
+        if self.currentPage < self.totalPages then
+            self.btnNext:echo(">", nil, "c8")
+            self.btnNext:disableClickthrough()
+        else
+            self.btnNext:echo(" ", nil, "c8")
+            self.btnNext:enableClickthrough()
+        end
+    else
+        self.lblPage:echo("", nil, "c8")
+        self.btnPrev:echo("", nil, "c8")
+        self.btnNext:echo("", nil, "c8")
+    end
+end
+
+
+function Window:RenderCurrentPage()
+    if not self.pageData then return end
+
+    local perPage = self:GetVisibleRowCount()
+    local startIdx = (self.currentPage - 1) * perPage + 1
+    local endIdx = math.min(startIdx + perPage - 1, #self.pageData)
+
+    if self.pageType == "gauge" then
+        self:RenderGaugeSlice(startIdx, endIdx)
+    else
+        self:RenderStatSlice(startIdx, endIdx)
+    end
+end
+
+
+function Window:RenderGaugeSlice(startIdx, endIdx)
+    local tList = self.pageData
+    local onClickFn = self.pageClickFn
+    local nNeeded = endIdx - startIdx + 1
     local nExisting = #self.rows
 
     local goBack = function()
@@ -446,52 +595,49 @@ function Window:BuildGaugeRows(tList, onClickFn)
         MedDummyMeter_RowRightClickHandlers[i] = nil
     end
 
-    for i, entry in ipairs(tList) do
-        local rowName = format("MedDummyMeter_Row_%d", i)
+    for row = 1, nNeeded do
+        local dataIdx = startIdx + row - 1
+        local entry = tList[dataIdx]
+        local rowName = format("MedDummyMeter_Row_%d", row)
         local color = entry.color or MedDummyMeter.kColorDefault
-        local bgColor = (i % 2 == 0) and kRowBgDark or kRowBgLight
+        local bgColor = (row % 2 == 0) and kRowBgDark or kRowBgLight
         local pct = entry.progress * 100
 
-        local gauge = self.rows[i]
+        local gauge = self.rows[row]
 
         if not gauge then
-            -- Create new gauge
             gauge = Geyser.Gauge:new({
                 name = rowName,
                 x = 0, y = 0,
                 width = "100%",
                 height = kRowHeight .. "px",
                 v_policy = Geyser.Fixed,
-                color = format("#%02x%02x%02x", color[1], color[2], color[3]),
-                strict = true,
             }, self.wndList)
 
-            self.rows[i] = gauge
-            self.rowCurrentValues[i] = 0  -- start at zero so new rows animate in
+            self.rows[row] = gauge
+            self.rowCurrentValues[row] = 0
         end
 
-        -- Style the gauge
         local frontCSS = format([[
-            background-color: rgba(%d,%d,%d,180);
+            background-color: QLinearGradient( x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 %s, stop: 1 %s);
             border: none;
-        ]], color[1], color[2], color[3])
+        ]], color.start, color.stop)
 
         local backCSS = format([[
-            background-color: %s;
+            background-color: QLinearGradient( x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 %s, stop: 1 %s);
             border: none;
-        ]], bgColor)
+        ]], bgColor.start, bgColor.stop)
 
         local textCSS = [[
             background-color: transparent;
             border: none;
+            background-color: rgba(0,0,0,80);
         ]]
 
         gauge:setStyleSheet(frontCSS, backCSS, textCSS)
 
-        -- Set target value for animation
-        self.rowTargetValues[i] = pct
+        self.rowTargetValues[row] = pct
 
-        -- Update text immediately (text doesn't need to lerp)
         local html = format([[
             <table width="100%%" cellpadding="0" cellspacing="0" style="color: %s; font-size: 9pt;">
             <tr>
@@ -501,33 +647,39 @@ function Window:BuildGaugeRows(tList, onClickFn)
         ]], kTextHighlight, entry.name, entry.text or "")
         gauge.text:rawEcho(html)
 
-        -- Left click = drill in, Right click = go back
         if onClickFn then
-            MedDummyMeter_RowLeftClickHandlers[i] = function()
-                onClickFn(i)
+            MedDummyMeter_RowLeftClickHandlers[row] = function()
+                onClickFn(dataIdx)
             end
         end
-        MedDummyMeter_RowRightClickHandlers[i] = goBack
+        MedDummyMeter_RowRightClickHandlers[row] = goBack
 
-        gauge.text:setClickCallback("MedDummyMeter_OnRowLeftClick", i)
-        gauge.text:setReleaseCallback("MedDummyMeter_OnRowRightClick", i)
+        gauge.text:setClickCallback("MedDummyMeter_OnRowLeftClick", row)
+        gauge.text:setReleaseCallback("MedDummyMeter_OnRowRightClick", row)
     end
 
     self:StartAnimation()
 end
 
 
-function Window:BuildStatRows(tList)
+function Window:RenderStatSlice(startIdx, endIdx)
+    -- Save page state before ClearRows wipes it
+    local tList = self.pageData
+    local pageType = self.pageType
     self:ClearRows()
+    self.pageData = tList
+    self.pageType = pageType
 
     local goBack = function()
         MedDummyMeter.Window:PopMode()
         MedDummyMeter.Window:Refresh()
     end
 
-    for i, entry in ipairs(tList) do
-        local rowName = format("MedDummyMeter_Row_%d", i)
-        local bgColor = (i % 2 == 0) and kRowBgDark or kRowBgLight
+    for row = 1, endIdx - startIdx + 1 do
+        local dataIdx = startIdx + row - 1
+        local entry = tList[dataIdx]
+        local rowName = format("MedDummyMeter_Row_%d", row)
+        local bgColor = (row % 2 == 0) and kRowBgDark or kRowBgLight
 
         local lbl = Geyser.Label:new({
             name = rowName,
@@ -542,7 +694,7 @@ function Window:BuildStatRows(tList)
         lbl:setStyleSheet(format([[
             background-color: %s;
             border: none;
-        ]], bgColor))
+        ]], bgColor.start))
 
         local html = format([[
             <table width="100%%" cellpadding="0" cellspacing="0" style="color: %s; font-size: 9pt;">
@@ -553,12 +705,28 @@ function Window:BuildStatRows(tList)
         ]], kTextColor, entry.name, entry.text or "")
         lbl:rawEcho(html)
 
-        -- Right click goes back
-        local rowIndex = i
-        MedDummyMeter_RowRightClickHandlers[rowIndex] = goBack
-        lbl:setReleaseCallback("MedDummyMeter_OnRowRightClick", rowIndex)
+        MedDummyMeter_RowRightClickHandlers[row] = goBack
+        lbl:setReleaseCallback("MedDummyMeter_OnRowRightClick", row)
 
         table.insert(self.rows, lbl)
+    end
+end
+
+
+function Window:PagePrev()
+    if self.currentPage > 1 then
+        self.currentPage = self.currentPage - 1
+        self:UpdatePageControls()
+        self:RenderCurrentPage()
+    end
+end
+
+
+function Window:PageNext()
+    if self.currentPage < self.totalPages then
+        self.currentPage = self.currentPage + 1
+        self:UpdatePageControls()
+        self:RenderCurrentPage()
     end
 end
 
@@ -612,12 +780,14 @@ end
 function Window:PushMode(newMode)
     table.insert(self.modeStack, self.mode)
     self.mode = newMode
+    self.currentPage = 1
     self:ClearRows()
 end
 
 
 function Window:PopMode()
     self:ClearRows()
+    self.currentPage = 1
     if #self.modeStack > 0 then
         local prevMode = table.remove(self.modeStack)
         -- Clear selection state for the mode we're leaving
@@ -690,8 +860,20 @@ function MedDummyMeter_OnClear()
     MedDummyMeter:Clear()
 end
 
+function MedDummyMeter_OnReport()
+    MedDummyMeter:Report()
+end
+
 function MedDummyMeter_OnClose()
     MedDummyMeter.Window:Hide()
+end
+
+function MedDummyMeter_OnPagePrev()
+    MedDummyMeter.Window:PagePrev()
+end
+
+function MedDummyMeter_OnPageNext()
+    MedDummyMeter.Window:PageNext()
 end
 
 function MedDummyMeter_OnFooterRelease(event)
@@ -699,6 +881,28 @@ function MedDummyMeter_OnFooterRelease(event)
         MedDummyMeter.Window:PopMode()
         MedDummyMeter.Window:Refresh()
     end
+end
+
+function Window.EventHandler(event, ...)
+    if event == "sysUninstallPackage" and arg[1] == "MedDummyMeter" then
+        if MedDummyMeter and MedDummyMeter.Window and MedDummyMeter.Window.wndMain then
+            MedDummyMeter.Window.wndMain:delete()
+        end
+    end
+end
+
+
+function Window:RegisterEvents()
+    -- Clean up old handlers
+    for _, id in ipairs(self.eventHandlers) do
+        killAnonymousEventHandler(id)
+    end
+    self.eventHandlers = {}
+
+    local id = registerAnonymousEventHandler("sysUninstallPackage", "MedDummyMeter.Window.EventHandler")
+    
+    table.insert(self.eventHandlers, id)
+
 end
 
 -----------------------------------------------------------------------------------------------

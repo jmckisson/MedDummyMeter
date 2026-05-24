@@ -24,22 +24,23 @@ MedDummyMeter.eDamageType = {
     elemental = "elemental",
 }
 
+-- 50% to 80% lighter gradient
 MedDummyMeter.kDamageTypeColor = {
-    melee     = {255, 128, 0},    -- orange
-    spell     = {0, 128, 255},    -- blue
-    ranged    = {0, 200, 80},     -- green
-    elemental = {200, 50, 200},   -- purple
+    melee     = {start="#ff8000", stop="#ffcc99"},  -- orange
+    spell     = {start="#0080ff", stop="#99ccff"},  -- blue
+    ranged    = {start="#00ff66", stop="#99ffc2"},  -- green
+    elemental = {start="#cc33cc", stop="#ebadeb"}   -- purple
 }
 
-MedDummyMeter.kColorSelf    = {255, 192, 0}   -- gold, for totals
-MedDummyMeter.kColorDefault = {128, 128, 128}  -- grey fallback
+MedDummyMeter.kColorSelf    = {start="#ffc000", stop="#ffc000"}  -- gold, for totals
+MedDummyMeter.kColorDefault = {start="#808080", stop="#808080"}  -- grey fallback
 
--- Class colors
+-- Class color gradients
 MedDummyMeter.kClassColor = {
-    Warrior   = {255, 77, 77},     -- red
-    Cleric    = {140, 255, 102},   -- green
-    Mage      = {102, 224, 255},   -- blue
-    Thief     = {255, 255, 77},    -- yellow
+    Warrior   = {start="#ff0000", stop="#ff9999"},  -- red
+    Cleric    = {start="#40ff00", stop="#b3ff99"},  -- green
+    Mage      = {start="#00ccff", stop="#99ebff"},  -- blue
+    Thief     = {start="#ffff00", stop="#ffff99"}   -- yellow
 }
 
 
@@ -321,14 +322,14 @@ function MedDummyMeter:OnCombatDamage()
     local data = gmcp.Event.Combat.Damage
     if not data then return end
 
-    local strSource = data.source or "Unknown"
-    local strTarget = data.target or "Unknown"
-    local strSkill  = data.skill or "Unknown"
-    local nAmount   = tonumber(data.amount) or 0
-    local strType   = data.type or "melee"
-    local bCritical = data.critical or false
-    local nOverkill = tonumber(data.overkill) or 0
-    local strClass  = data.srcClass
+    local strSource = data.s or "Unknown"
+    local strTarget = data.tg or "Unknown"
+    local strSkill  = data.sk or "Unknown"
+    local nAmount   = tonumber(data.d) or 0
+    local strType   = data.t or "melee"
+    local bCritical = data.crit or false
+    --local nOverkill = tonumber(data.okill) or 0
+    local strClass  = data.sc
 
     -- Auto-start combat if not already active
     if not self.log:IsActive() then
@@ -508,8 +509,9 @@ end
 
 -- Get skill detail for a single skill
 -- @param skill SkillEntry table
+-- @param strPlayerName Optional player name to compute per-round cast stats
 -- @return tList of stat rows
-function MedDummyMeter:GetSkillDetail(skill)
+function MedDummyMeter:GetSkillDetail(skill, strPlayerName)
     if not skill then return {} end
 
     local tList = {}
@@ -527,6 +529,43 @@ function MedDummyMeter:GetSkillDetail(skill)
     if skill.min and skill.max then
         table.insert(tList, {name = "Min / Max", text = format("%s / %s",
             self:FormatAmount(skill.min), self:FormatAmount(skill.max))})
+    end
+
+    -- Per-round cast and damage stats
+    if strPlayerName then
+        local log = self:GetLog()
+        local player = log and log.players[strPlayerName]
+        if player then
+            local roundCount = 0
+            local totalCasts = 0
+            local totalDmg = 0
+            local maxCasts = 0
+            local minCasts = nil
+            local maxDmg = 0
+            local minDmg = nil
+
+            for _, rd in pairs(player.rounds) do
+                if rd.round > 0 then
+                    local info = rd.skills[skill.name]
+                    local count = info and info.count or 0
+                    local dmg = info and info.damage or 0
+                    roundCount = roundCount + 1
+                    totalCasts = totalCasts + count
+                    totalDmg = totalDmg + dmg
+                    if count > maxCasts then maxCasts = count end
+                    if not minCasts or count < minCasts then minCasts = count end
+                    if dmg > maxDmg then maxDmg = dmg end
+                    if not minDmg or dmg < minDmg then minDmg = dmg end
+                end
+            end
+
+            if roundCount > 0 then
+                table.insert(tList, {name = "Avg Casts/Round", text = format("%.1f", totalCasts / roundCount)})
+                table.insert(tList, {name = "Max Casts/Round", text = format("%d", maxCasts)})
+                table.insert(tList, {name = "Min Casts/Round", text = format("%d", minCasts or 0)})
+                table.insert(tList, {name = "Avg Dmg/Round", text = self:FormatAmount(totalDmg / roundCount)})
+            end
+        end
     end
 
     return tList

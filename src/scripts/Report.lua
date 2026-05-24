@@ -4,8 +4,11 @@
 
 local format = string.format
 
-local function colorTag(rgb)
-    return format("<%d,%d,%d>", rgb[1], rgb[2], rgb[3])
+local function colorTag(color)
+    local hex = color and color.start
+    if not hex then return "" end
+    local r, g, b = tonumber(hex:sub(2, 3), 16), tonumber(hex:sub(4, 5), 16), tonumber(hex:sub(6, 7), 16)
+    return format("<%d,%d,%d>", r, g, b)
 end
 
 local function reset()
@@ -127,7 +130,7 @@ function MedDummyMeter:ReportSkillDetail(playerName, skill)
     decho("\n<255,255,255><b>--- Skill Detail: " .. skill.name .. " (" .. (playerName or "Unknown") .. ") ---</b>" .. reset() .. "\n")
     separator()
 
-    local tList = self:GetSkillDetail(skill)
+    local tList = self:GetSkillDetail(skill, playerName)
     for _, row in ipairs(tList) do
         statLine(row.name, row.text)
     end

@@ -1,23 +1,26 @@
-This package description is shown in the package manager.  The editor supports Commonmark markdown.  Follow the description below for a thorough example of what to include in your package description.
+# MedDummyMeter
+
+A damage meter for Medievia. It listens for combat events sent by the game over GMCP and renders a live, color-coded breakdown of damage in a floating Geyser window.
+
+Note that this will only work while fighting a target dummy or boss target dummy.
 
 ### Description
 
-A full description of what this package achieves. If the package is game specific then mention that here.  Specify if the package has autoupdating or, if not, add a link in the See Also section below to the code repository.
+MedDummyMeter tracks every damage tick the game emits and aggregates it across three axes, for every player in your formation:
+
+- **Per player** — Who dealt how much, total and DPS, sorted descending with an animated, class-colored gauge (Warrior red, Cleric green, Mage blue, Thief yellow).
+- **Per skill** — For any player, a breakdown of skills used, each colored by damage type (melee orange, spell blue, ranged green, elemental purple). Drill into a single skill to see cast count, average, crit count / rate, crit average, min / max, and per-round cast and damage stats.
+- **Per round** — Each round is recorded separately. Drill into a round to see which skills hit and for how much, or view round-summary stats (avg hits/round, avg damage/round, multi-hit rounds, pre-round hits, etc.).
 
 ### Usage
 
-If this package uses aliases, show a few examples and expected output.
+`/dm` — toggle the meter window on/off.
 
-`> alias_1`
+#### Navigating the window
 
-    output of alias_1  -- indent by four spaces
-    more output        -- for code blocks
-
-If this package is a GUI implementation consider adding screenshots by directly dragging and dropping images into this editor.
-
-### See Also
-
-Further reading material. e.g. a link to the Mudlet wiki, forums, Github package repository or webpage.
-
-* https://wiki.mudlet.org/w/Manual:Best_Practices#Package_and_Module_best_practices
-* [Link 2 might be a webpage](https://example.org)]]
+- Click a player row to drill into that player's skill breakdown.
+- Click a skill row to see the per-skill detail view.
+- A separate tab/button switches to the per-round breakdown for the selected player; clicking a round shows skills used that round.
+- Right-click the bottom right information display, to naviate back one level.
+- Click the Rpt button to be shown a textual report of the currently displayed panel
+in your terminal.
