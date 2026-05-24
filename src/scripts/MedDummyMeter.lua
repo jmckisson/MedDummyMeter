@@ -649,7 +649,7 @@ function MedDummyMeter:GetSkillDetail(skill, strPlayerName)
             self:FormatAmount(skill.min), self:FormatAmount(skill.max))})
     end
 
-    -- Per-round cast and damage stats
+    -- Per-round cast and damage stats (only across rounds where this skill was used)
     if strPlayerName then
         local log = self:GetLog()
         local player = log and log.players[strPlayerName]
@@ -663,21 +663,20 @@ function MedDummyMeter:GetSkillDetail(skill, strPlayerName)
             local minDmg = nil
 
             for _, rd in pairs(player.rounds) do
-                if rd.round > 0 then
-                    local info = rd.skills[skill.name]
-                    local count = info and info.count or 0
-                    local dmg = info and info.damage or 0
+                local info = rd.skills[skill.name]
+                if info and info.count > 0 then
                     roundCount = roundCount + 1
-                    totalCasts = totalCasts + count
-                    totalDmg = totalDmg + dmg
-                    if count > maxCasts then maxCasts = count end
-                    if not minCasts or count < minCasts then minCasts = count end
-                    if dmg > maxDmg then maxDmg = dmg end
-                    if not minDmg or dmg < minDmg then minDmg = dmg end
+                    totalCasts = totalCasts + info.count
+                    totalDmg = totalDmg + info.damage
+                    if info.count > maxCasts then maxCasts = info.count end
+                    if not minCasts or info.count < minCasts then minCasts = info.count end
+                    if info.damage > maxDmg then maxDmg = info.damage end
+                    if not minDmg or info.damage < minDmg then minDmg = info.damage end
                 end
             end
 
             if roundCount > 0 then
+                table.insert(tList, {name = "Rounds Used", text = format("%d", roundCount)})
                 table.insert(tList, {name = "Avg Casts/Round", text = format("%.1f", totalCasts / roundCount)})
                 table.insert(tList, {name = "Max Casts/Round", text = format("%d", maxCasts)})
                 table.insert(tList, {name = "Min Casts/Round", text = format("%d", minCasts or 0)})
@@ -783,8 +782,7 @@ function MedDummyMeter:GetRoundStats(strPlayerName)
     local multiHitRounds = 0
 
     for _, rd in pairs(player.rounds) do
-        -- Skip pre-round (round 0) for per-round averages
-        if rd.round > 0 then
+        if rd.hits > 0 then
             roundCount = roundCount + 1
             totalHits = totalHits + rd.hits
             totalDmg = totalDmg + rd.damage
