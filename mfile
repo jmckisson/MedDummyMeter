@@ -3,6 +3,6 @@
        "title": "Medievia Dummy Damage Meter",
        "version": "1.0",
        "author": "Kymbahl",
-       "icon": "",
+       "icon": "icons/dragon.png",
        "outputFile": true
 }
