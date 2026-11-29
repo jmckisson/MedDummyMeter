@@ -230,7 +230,7 @@ function Window:CreateWidgets()
         fontSize = 8,
     }, self.wndFooter)
     self.btnPrev:setStyleSheet(footerBtnCSS)
-    self.btnPrev:echo("<", nil, "c8")
+    self.btnPrev:echo("&lt;", nil, "c8")
     self.btnPrev:setClickCallback("MedDummyMeter_OnPagePrev")
     self.btnPrev:setToolTip("Previous page", 0)
 
@@ -252,7 +252,7 @@ function Window:CreateWidgets()
         fontSize = 8,
     }, self.wndFooter)
     self.btnNext:setStyleSheet(footerBtnCSS)
-    self.btnNext:echo(">", nil, "c8")
+    self.btnNext:echo("&gt;", nil, "c8")
     self.btnNext:setClickCallback("MedDummyMeter_OnPageNext")
     self.btnNext:setToolTip("Next page", 0)
 
@@ -569,7 +569,7 @@ function Window:UpdatePageControls()
         self.lblPage:echo(format("%d/%d", self.currentPage, self.totalPages), nil, "c8")
 
         if self.currentPage > 1 then
-            self.btnPrev:echo("<", nil, "c8")
+            self.btnPrev:echo("&lt;", nil, "c8")
             self.btnPrev:disableClickthrough()
         else
             self.btnPrev:echo(" ", nil, "c8")
@@ -577,7 +577,7 @@ function Window:UpdatePageControls()
         end
 
         if self.currentPage < self.totalPages then
-            self.btnNext:echo(">", nil, "c8")
+            self.btnNext:echo("&gt;", nil, "c8")
             self.btnNext:disableClickthrough()
         else
             self.btnNext:echo(" ", nil, "c8")
@@ -939,6 +939,8 @@ end
 
 function Window.EventHandler(event, ...)
     if event == "sysUninstallPackage" and arg[1] == "MedDummyMeter" then
+        -- or MedUI's next reinstall would put the icon back (MedUI removes it now)
+        stopNamedEventHandler("MedDummyMeter", "MDMCompanionBar")
         if MedDummyMeter and MedDummyMeter.Window and MedDummyMeter.Window.wndMain then
             MedDummyMeter.Window.wndMain:delete()
         end
@@ -963,3 +965,95 @@ end
 -- Attach to module
 -----------------------------------------------------------------------------------------------
 MedDummyMeter.Window = setmetatable({}, Window)
+
+
+-----------------------------------------------------------------------------------------------
+-- MedUI / Muxlet integration
+-----------------------------------------------------------------------------------------------
+-- Contribute the damage-meter window as a Muxlet pane content type via MedUI's
+-- bridge. Embeds the three child boxes (header/list/footer) and hides the
+-- floating wndMain while hosted; re-stacks them with their original geometry on
+-- restore. MedUI is a soft dependency: guard every call, and re-register on
+-- MedUIMuxReady (idempotent) so every load order and MedUI reload is covered.
+local function stackBoxes(w)
+    w.wndHeader:move(0, 0)
+    w.wndHeader:resize("100%", kHeaderHeight .. "px")
+    w.wndList:move(0, kHeaderHeight .. "px")
+    w.wndList:resize("100%", "-" .. (kHeaderHeight + kFooterHeight) .. "px")
+    w.wndFooter:move(0, "-" .. kFooterHeight .. "px")
+    w.wndFooter:resize("100%", kFooterHeight .. "px")
+end
+
+function MedDummyMeter.registerWithMedUI()
+    if not (MedUI and MedUI.Mux and MedUI.Mux.registerExternal) then return end
+    MedUI.Mux.registerExternal({
+        key         = "meddummymeter",
+        contentId   = "meddummymeter",
+        name        = "Damage Meter",
+        description = "MedDummyMeter combat damage meter",
+        package     = "MedDummyMeter",
+
+        ready   = function()
+            local w = MedDummyMeter.Window
+            return (w and w.wndMain and w.wndHeader and w.wndList and w.wndFooter) and true or false
+        end,
+        widgets = function()
+            local w = MedDummyMeter.Window
+            return {w.wndHeader, w.wndList, w.wndFooter}
+        end,
+        home    = function() return MedDummyMeter.Window.wndMain end,
+
+        layout  = function() stackBoxes(MedDummyMeter.Window) end,
+
+        restore = function()
+            local w = MedDummyMeter.Window
+            local home = w.wndMain
+            if not (home and home.Inside) then return end
+            for _, box in ipairs({w.wndHeader, w.wndList, w.wndFooter}) do
+                box:changeContainer(home.Inside)
+            end
+            stackBoxes(w)
+            home:show()
+        end,
+    })
+end
+
+registerNamedEventHandler("MedDummyMeter", "MDMMedUIReady", "MedUIMuxReady", MedDummyMeter.registerWithMedUI)
+MedDummyMeter.registerWithMedUI()
+
+
+-----------------------------------------------------------------------------------------------
+-- MedUI Companion Bar
+-----------------------------------------------------------------------------------------------
+-- An icon on MedUI's Companion Bar (the bar at the top of the screen) that
+-- opens and closes the meter. Soft dependency like the Muxlet pane above:
+-- guarded, and registered again whenever MedUI raises MedUICompanionBarReady.
+local function hostedInMux()
+    return MedUI and MedUI.Mux and MedUI.Mux.hosted and MedUI.Mux.hosted["meddummymeter"] ~= nil
+end
+
+function MedDummyMeter.addToCompanionBar()
+    if not (MedUI and MedUI.CompanionBar and MedUI.CompanionBar.register) then return end
+    MedUI.CompanionBar.register({
+        key     = "meddummymeter",
+        name    = "Damage Meter",
+        package = "MedDummyMeter",
+        icon    = getMudletHomeDir() .. "/MedDummyMeter/icons/meter.png",
+        order   = 10,
+        toggle  = function()
+            if hostedInMux() then
+                cecho("\n<DeepSkyBlue>MedDummyMeter: the meter is in a Muxlet pane.\n")
+                return
+            end
+            MedDummyMeter.Window:Toggle()
+        end,
+        isOpen  = function()
+            if hostedInMux() then return true end
+            local w = MedDummyMeter.Window and MedDummyMeter.Window.wndMain
+            return w ~= nil and not w.hidden and not w.auto_hidden
+        end,
+    })
+end
+
+registerNamedEventHandler("MedDummyMeter", "MDMCompanionBar", "MedUICompanionBarReady", MedDummyMeter.addToCompanionBar)
+MedDummyMeter.addToCompanionBar()
