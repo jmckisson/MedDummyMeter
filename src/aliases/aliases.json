@@ -7,18 +7,6 @@
               "regex": "^/dm$"
        },
        {
-              "name": "dmStart",
-              "isActive": "yes",
-              "isFolder": "no",
-              "regex": "^/dmstart$"
-       },
-       {
-              "name": "dmEnd",
-              "isActive": "yes",
-              "isFolder": "no",
-              "regex": "^/dmend$"
-       },
-       {
               "name": "dmReport",
               "isActive": "yes",
               "isFolder": "no",

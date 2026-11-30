@@ -46,7 +46,7 @@ function MedDummyMeter:ReportOverall()
 
     decho("\n<255,255,255><b>--- Damage Report: " .. (log.name or "Unknown") .. " (" .. timeStr .. ") ---</b>" .. reset() .. "\n")
     decho(format("<200,200,200>  Total Damage: %s  |  Group DPS: %s/s" .. reset() .. "\n",
-        self:FormatAmount(nTotal), self:FormatAmount(nTotal / nTime)))
+        self:FormatAmount(nTotal), self:FormatAmount(self:PerSecond(nTotal, nTime))))
     separator()
 
     for rank, entry in ipairs(tList) do
@@ -102,7 +102,7 @@ function MedDummyMeter:ReportSkills(playerName)
     decho("\n<255,255,255><b>--- Skill Report: " .. colorTag(classColor) .. playerName .. reset()
         .. "<255,255,255><b> (" .. timeStr .. ") ---</b>" .. reset() .. "\n")
     decho(format("<200,200,200>  Total Damage: %s  |  DPS: %s/s" .. reset() .. "\n",
-        self:FormatAmount(nTotal), self:FormatAmount(nTotal / nActorTime)))
+        self:FormatAmount(nTotal), self:FormatAmount(self:PerSecond(nTotal, nActorTime))))
     separator()
 
     for rank, entry in ipairs(tList) do

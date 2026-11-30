@@ -16,11 +16,15 @@ MedDummyMeter tracks every damage tick the game emits and aggregates it across t
 
 `/dm` - toggle the meter window on/off.
 
+`/dmreport` - print a text report of the current view in your terminal.
+
 #### Navigating the window
 
 - Click a player row to drill into that player's skill breakdown.
 - Click a skill row to see the per-skill detail view.
-- A separate tab/button switches to the per-round breakdown for the selected player; clicking a round shows skills used that round.
-- Right-click the bottom right information display, to naviate back one level.
-- Click the Rpt button to be shown a textual report of the currently displayed panel
-in your terminal.
+- At the bottom of a player's skill list, the **Per-Round Breakdown** and **Round Statistics** rows open the round views; clicking a round shows the skills used that round.
+- Right-click a row or the footer to go back one level. Right-clicking from the top-level view opens the fight history, where you can pick an earlier fight to view.
+- Click **Rpt** to print a text report of the current view in your terminal.
+- Click **Clr** to clear the fight you are viewing (or, from the fight history, all fights).
+
+With MedUI installed, the window takes on your MedUI theme, can be opened from the Companion Bar, and can live in a Muxlet pane.

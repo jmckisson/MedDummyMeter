@@ -31,6 +31,39 @@ local MODE_ROUNDS = "rounds"
 local MODE_ROUND_DETAIL = "round_detail"
 local MODE_ROUND_STATS = "round_stats"
 
+-- Named handlers and timers belong to this owner (see MedDummyMeter.lua)
+local kOwner = "MedDummyMeter"
+
+-- Title bar for the window, as MedUI draws its own: a gradient of the theme
+-- accent. This is MedUI's default (Warrior) palette, used when MedUI is not
+-- installed or has not loaded its options yet.
+local kFallbackTitleStyle = [[
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+      stop:0 #681313, stop:1 #370a0a);
+    border: 1px solid #8b1a1a;
+    padding: 1px;]]
+
+
+-----------------------------------------------------------------------------------------------
+-- Helpers
+-----------------------------------------------------------------------------------------------
+
+-- Label text is rich text; names from the game go through this so a stray
+-- '<' or '&' shows as itself instead of breaking the row.
+local function esc(s)
+    return (tostring(s or ""):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"))
+end
+
+-- True while MedUI has the meter in a Muxlet pane (its own window is hidden)
+local function hostedInMux()
+    return MedUI and MedUI.Mux and MedUI.Mux.hosted and MedUI.Mux.hosted["meddummymeter"] ~= nil
+end
+
+-- MedUI's theme can only be read once MedUI has loaded its options
+local function meduiThemeReady()
+    return MedUI and MedUI.options and MedUI.getTheme and MedUI.applyThemeToAdjContainer and true or false
+end
+
 
 -----------------------------------------------------------------------------------------------
 -- Row click handlers (global for Mudlet callback system)
@@ -55,14 +88,14 @@ end
 -- Init
 -----------------------------------------------------------------------------------------------
 function Window:Init(meter)
-    self.eventHandlers = {}
     self.meter = meter
     self.mode = MODE_OVERALL
     self.modeStack = {}
     self.rows = {}
     self.rowCurrentValues = {}
     self.rowTargetValues = {}
-    self.animTimerId = nil
+    self.animating = false
+    self.themeAccent = nil
     self.selectedPlayerName = nil
     self.selectedSkill = nil
     self.selectedRoundNum = nil
@@ -77,9 +110,8 @@ function Window:Init(meter)
         self.wndMain = nil
     end
 
-    self:RegisterEvents()
-
     self:CreateWidgets()
+    self:ApplyTheme()
     self:Refresh()
 
     self.wndMain:show()
@@ -96,6 +128,7 @@ function Window:CreateWidgets()
         x = "50%", y = "20%",
         width = kWindowWidth .. "px",
         height = kWindowHeight .. "px",
+        adjLabelstyle = kFallbackTitleStyle,
     })
 
     -- Header bar
@@ -277,6 +310,39 @@ end
 
 
 -----------------------------------------------------------------------------------------------
+-- MedUI theme
+-----------------------------------------------------------------------------------------------
+-- Dresses the window like MedUI's own: the theme's title bar and MedUI's
+-- tighter frame. Without MedUI the window keeps the default-theme title bar.
+-- MedUI raises no event when its theme changes, so this runs again when MedUI
+-- loads and whenever the window is shown; it does nothing if the accent is
+-- unchanged.
+function Window:ApplyTheme()
+    local cont = self.wndMain
+    if not cont then return end
+
+    if meduiThemeReady() then
+        local accent = MedUI.getTheme().accent
+        if accent ~= self.themeAccent then
+            self.themeAccent = accent
+            MedUI.applyThemeToAdjContainer(cont)
+        end
+    end
+
+    -- MedUI's lock style sets the frame insets for locked and unlocked
+    -- windows alike. It leaves the window locked, and a floating meter has
+    -- to stay draggable, so put back whatever lock state it had.
+    if MedUI and MedUI.applyMedUILockStyle and not cont._meduiUnlockPatched then
+        local wasLocked = cont.locked
+        MedUI.applyMedUILockStyle(cont)
+        if not wasLocked then
+            cont:unlockContainer()
+        end
+    end
+end
+
+
+-----------------------------------------------------------------------------------------------
 -- Display Refresh
 -----------------------------------------------------------------------------------------------
 function Window:Refresh()
@@ -318,7 +384,7 @@ function Window:DisplayOverall()
     end
 
     -- Update encounter name
-    self.lblEncounter:echo(log.name or "MedDummyMeter", nil, "l9")
+    self.lblEncounter:echo(esc(log.name or "MedDummyMeter"), nil, "l9")
 
     self:BuildGaugeRows(tList, function(index)
         -- Left click drills into this player's skill breakdown
@@ -395,7 +461,7 @@ function Window:DisplaySkills()
         self.lblTotal:echo("", nil, "r8")
     end
 
-    self.lblEncounter:echo(self.selectedPlayerName .. " - Skills", nil, "l9")
+    self.lblEncounter:echo(esc(self.selectedPlayerName .. " - Skills"), nil, "l9")
 
     self:BuildGaugeRows(tList, function(index)
         local entry = tList[index]
@@ -424,7 +490,7 @@ function Window:DisplaySkillDetail()
 
     self.lblMode:echo("Skill Detail", nil, "l8")
     self.lblTotal:echo("", nil, "r8")
-    self.lblEncounter:echo(self.selectedSkill.name, nil, "l9")
+    self.lblEncounter:echo(esc(self.selectedSkill.name), nil, "l9")
 
     self:BuildStatRows(tList)
 end
@@ -449,7 +515,7 @@ function Window:DisplayRounds()
         self.lblTotal:echo("", nil, "r8")
     end
 
-    self.lblEncounter:echo(self.selectedPlayerName .. " - Rounds", nil, "l9")
+    self.lblEncounter:echo(esc(self.selectedPlayerName .. " - Rounds"), nil, "l9")
 
     self:BuildGaugeRows(tList, function(index)
         local entry = tList[index]
@@ -475,7 +541,7 @@ function Window:DisplayRoundDetail()
     self.lblTotal:echo("", nil, "r8")
 
     local label = self.selectedRoundNum == 0 and "Pre-round" or format("Round %d", self.selectedRoundNum)
-    self.lblEncounter:echo(self.selectedPlayerName .. " - " .. label, nil, "l9")
+    self.lblEncounter:echo(esc(self.selectedPlayerName .. " - " .. label), nil, "l9")
 
     self:BuildStatRows(tList)
 end
@@ -492,7 +558,7 @@ function Window:DisplayRoundStats()
 
     self.lblMode:echo("Round Stats", nil, "l8")
     self.lblTotal:echo("", nil, "r8")
-    self.lblEncounter:echo(self.selectedPlayerName .. " - Round Stats", nil, "l9")
+    self.lblEncounter:echo(esc(self.selectedPlayerName .. " - Round Stats"), nil, "l9")
 
     self:BuildStatRows(tList)
 end
@@ -676,7 +742,7 @@ function Window:RenderGaugeSlice(startIdx, endIdx)
                 <td style="padding-left: 6px;">%s</td>
                 <td align="right" style="padding-right: 6px;">%s</td>
             </tr></table>
-        ]], kTextHighlight, entry.name, entry.text or "")
+        ]], kTextHighlight, esc(entry.name), esc(entry.text))
         gauge.text:rawEcho(html)
 
         if onClickFn then
@@ -733,7 +799,7 @@ function Window:RenderStatSlice(startIdx, endIdx)
                 <td style="padding-left: 6px;">%s</td>
                 <td align="right" style="padding-right: 6px;">%s</td>
             </tr></table>
-        ]], kTextColor, entry.name, entry.text or "")
+        ]], kTextColor, esc(entry.name), esc(entry.text))
         lbl:rawEcho(html)
 
         MedDummyMeter_RowRightClickHandlers[row] = goBack
@@ -766,17 +832,18 @@ end
 -- Gauge Animation
 -----------------------------------------------------------------------------------------------
 function Window:StartAnimation()
-    if self.animTimerId then return end  -- already running
-    self.animTimerId = tempTimer(kAnimFrameRate, function()
+    if self.animating then return end
+    self.animating = true
+    registerNamedTimer(kOwner, "MDMAnimate", kAnimFrameRate, function()
         MedDummyMeter.Window:AnimationTick()
     end, true) -- repeating
 end
 
+-- Deletes the timer even when this table didn't start it: after a reload the
+-- previous load's timer is still ticking against the new window.
 function Window:StopAnimation()
-    if self.animTimerId then
-        killTimer(self.animTimerId)
-        self.animTimerId = nil
-    end
+    self.animating = false
+    deleteNamedTimer(kOwner, "MDMAnimate")
 end
 
 function Window:AnimationTick()
@@ -884,6 +951,7 @@ end
 -----------------------------------------------------------------------------------------------
 function Window:Show()
     if self.wndMain then
+        self:ApplyTheme()
         self.wndMain:show()
         self:Refresh()
     end
@@ -897,6 +965,12 @@ function Window:Hide()
 end
 
 function Window:Toggle()
+    -- In a Muxlet pane the window's own frame is empty; showing it would
+    -- only put a blank box on screen.
+    if hostedInMux() then
+        cecho("\n<DeepSkyBlue>MedDummyMeter: the meter is in a Muxlet pane.\n")
+        return
+    end
     if self.wndMain then
         if self.wndMain.hidden then
             self:Show()
@@ -935,30 +1009,6 @@ function MedDummyMeter_OnFooterRelease(event)
     if event and event.button == "RightButton" then
         MedDummyMeter.Window:GoBack()
     end
-end
-
-function Window.EventHandler(event, ...)
-    if event == "sysUninstallPackage" and arg[1] == "MedDummyMeter" then
-        -- or MedUI's next reinstall would put the icon back (MedUI removes it now)
-        stopNamedEventHandler("MedDummyMeter", "MDMCompanionBar")
-        if MedDummyMeter and MedDummyMeter.Window and MedDummyMeter.Window.wndMain then
-            MedDummyMeter.Window.wndMain:delete()
-        end
-    end
-end
-
-
-function Window:RegisterEvents()
-    -- Clean up old handlers
-    for _, id in ipairs(self.eventHandlers) do
-        killAnonymousEventHandler(id)
-    end
-    self.eventHandlers = {}
-
-    local id = registerAnonymousEventHandler("sysUninstallPackage", "MedDummyMeter.Window.EventHandler")
-    
-    table.insert(self.eventHandlers, id)
-
 end
 
 -----------------------------------------------------------------------------------------------
@@ -1018,8 +1068,13 @@ function MedDummyMeter.registerWithMedUI()
     })
 end
 
-registerNamedEventHandler("MedDummyMeter", "MDMMedUIReady", "MedUIMuxReady", MedDummyMeter.registerWithMedUI)
+registerNamedEventHandler(kOwner, "MDMMedUIReady", "MedUIMuxReady", MedDummyMeter.registerWithMedUI)
 MedDummyMeter.registerWithMedUI()
+
+-- MedUI raises MedUIReady once it has loaded its options (and so its theme)
+registerNamedEventHandler(kOwner, "MDMMedUITheme", "MedUIReady", function()
+    if MedDummyMeter.Window then MedDummyMeter.Window:ApplyTheme() end
+end)
 
 
 -----------------------------------------------------------------------------------------------
@@ -1028,10 +1083,6 @@ MedDummyMeter.registerWithMedUI()
 -- An icon on MedUI's Companion Bar (the bar at the top of the screen) that
 -- opens and closes the meter. Soft dependency like the Muxlet pane above:
 -- guarded, and registered again whenever MedUI raises MedUICompanionBarReady.
-local function hostedInMux()
-    return MedUI and MedUI.Mux and MedUI.Mux.hosted and MedUI.Mux.hosted["meddummymeter"] ~= nil
-end
-
 function MedDummyMeter.addToCompanionBar()
     if not (MedUI and MedUI.CompanionBar and MedUI.CompanionBar.register) then return end
     MedUI.CompanionBar.register({
@@ -1040,13 +1091,7 @@ function MedDummyMeter.addToCompanionBar()
         package = "MedDummyMeter",
         icon    = getMudletHomeDir() .. "/MedDummyMeter/icons/meter.png",
         order   = 10,
-        toggle  = function()
-            if hostedInMux() then
-                cecho("\n<DeepSkyBlue>MedDummyMeter: the meter is in a Muxlet pane.\n")
-                return
-            end
-            MedDummyMeter.Window:Toggle()
-        end,
+        toggle  = function() MedDummyMeter.Window:Toggle() end,
         isOpen  = function()
             if hostedInMux() then return true end
             local w = MedDummyMeter.Window and MedDummyMeter.Window.wndMain
@@ -1055,5 +1100,5 @@ function MedDummyMeter.addToCompanionBar()
     })
 end
 
-registerNamedEventHandler("MedDummyMeter", "MDMCompanionBar", "MedUICompanionBarReady", MedDummyMeter.addToCompanionBar)
+registerNamedEventHandler(kOwner, "MDMCompanionBar", "MedUICompanionBarReady", MedDummyMeter.addToCompanionBar)
 MedDummyMeter.addToCompanionBar()

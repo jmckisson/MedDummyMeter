@@ -3,7 +3,9 @@
 -- Receives combat events via GMCP and tracks damage done per skill/target
 -----------------------------------------------------------------------------------------------
 
-local clock = os.clock
+-- Wall-clock seconds (with milliseconds). os.clock is CPU time on Linux and
+-- macOS, which would shrink fight lengths and inflate DPS there.
+local clock = getEpoch
 local format = string.format
 local max = math.max
 local pairs = pairs
@@ -203,8 +205,11 @@ MedDummyMeter.viewedLog = nil     -- Log shown in the UI (may be current or hist
 MedDummyMeter.logHistory = {}     -- past logs (most recent first)
 MedDummyMeter.bInCombat = false
 MedDummyMeter.bCombatEnded = false  -- set on Combat.End, cleared on next event (lazy rollover)
-MedDummyMeter.timerUpdateId = nil
-MedDummyMeter.eventHandlers = {}
+
+-- Event handlers and timers are registered by name under this owner, so a
+-- reload or reinstall replaces them instead of stacking duplicates (which
+-- would count every hit twice), and uninstall can remove them all at once.
+local kOwner = "MedDummyMeter"
 
 
 -----------------------------------------------------------------------------------------------
@@ -347,33 +352,18 @@ end
 
 
 function MedDummyMeter:RegisterEvents()
-    -- Clean up old handlers
-    for _, id in ipairs(self.eventHandlers) do
-        killAnonymousEventHandler(id)
-    end
-    self.eventHandlers = {}
-
-    local id
-
-    id = registerAnonymousEventHandler("gmcp.Event.Combat.Damage", function()
+    registerNamedEventHandler(kOwner, "MDMCombatDamage", "gmcp.Event.Combat.Damage", function()
         MedDummyMeter:OnCombatDamage()
     end)
-    table.insert(self.eventHandlers, id)
-
-    id = registerAnonymousEventHandler("gmcp.Event.Combat.Round", function()
+    registerNamedEventHandler(kOwner, "MDMCombatRound", "gmcp.Event.Combat.Round", function()
         MedDummyMeter:OnCombatRound()
     end)
-    table.insert(self.eventHandlers, id)
-
-    id = registerAnonymousEventHandler("gmcp.Event.Combat.Start", function()
+    registerNamedEventHandler(kOwner, "MDMCombatStart", "gmcp.Event.Combat.Start", function()
         MedDummyMeter:OnCombatStart()
     end)
-    table.insert(self.eventHandlers, id)
-
-    id = registerAnonymousEventHandler("gmcp.Event.Combat.End", function()
+    registerNamedEventHandler(kOwner, "MDMCombatEnd", "gmcp.Event.Combat.End", function()
         MedDummyMeter:OnCombatEnd()
     end)
-    table.insert(self.eventHandlers, id)
 end
 
 
@@ -520,17 +510,13 @@ end
 -- Display Timer
 -----------------------------------------------------------------------------------------------
 function MedDummyMeter:StartUpdateTimer()
-    self:StopUpdateTimer()
-    self.timerUpdateId = tempTimer(0.1, function()
+    registerNamedTimer(kOwner, "MDMUpdate", 0.1, function()
         MedDummyMeter:OnUpdateTimer()
     end, true) -- repeating
 end
 
 function MedDummyMeter:StopUpdateTimer()
-    if self.timerUpdateId then
-        killTimer(self.timerUpdateId)
-        self.timerUpdateId = nil
-    end
+    deleteNamedTimer(kOwner, "MDMUpdate")
 end
 
 function MedDummyMeter:OnUpdateTimer()
@@ -824,19 +810,29 @@ function MedDummyMeter:FormatAmount(n)
     elseif n >= 1000 then
         return format("%.1fK", n / 1000)
     else
-        return format("%d", n)
+        -- averages and DPS are fractional; %d needs a whole number
+        return format("%d", math.floor(n + 0.5))
     end
 end
 
 
+-- Per-second rate. A live fight can be a few milliseconds old at its first
+-- hit, so the time is held to at least one second (as it is once a fight ends).
+function MedDummyMeter:PerSecond(nAmount, nTime)
+    return nAmount / max(1, nTime or 0)
+end
+
+
 function MedDummyMeter:FormatAmountDPS(nAmount, nTime)
-    return format("%s (%s/s)", self:FormatAmount(nAmount), self:FormatAmount(nAmount / nTime))
+    return format("%s (%s/s)", self:FormatAmount(nAmount), self:FormatAmount(self:PerSecond(nAmount, nTime)))
 end
 
 
 function MedDummyMeter:SecondsToString(nSec)
     if nSec >= 60 then
-        return format("%dm:%.0fs", math.floor(nSec / 60), nSec % 60)
+        -- round once, so 119.7s reads 2m:0s rather than 1m:60s
+        local whole = math.floor(nSec + 0.5)
+        return format("%dm:%ds", math.floor(whole / 60), whole % 60)
     else
         return format("%.1fs", nSec)
     end
@@ -849,26 +845,25 @@ end
 -- bAll=true: clear current log and all history (invoked from fight history view).
 -- bAll=false/nil: clear only the currently viewed fight.
 function MedDummyMeter:Clear(bAll)
-    self:StopUpdateTimer()
-    self.bInCombat = false
-    self.bCombatEnded = false
-
-    if bAll then
-        self.logHistory = {}
+    if bAll or self.viewedLog == self.log then
+        -- the live fight is being thrown away, so its clock stops too
+        self:StopUpdateTimer()
+        self.bInCombat = false
+        self.bCombatEnded = false
+        if bAll then
+            self.logHistory = {}
+        end
         self:NewLog()
-        self.viewedLog = self.log
-    elseif self.viewedLog == self.log then
-        self:NewLog()
-        self.viewedLog = self.log
     else
+        -- only an archived fight goes; a fight in progress keeps running
         for i, log in ipairs(self.logHistory) do
             if log == self.viewedLog then
                 table.remove(self.logHistory, i)
                 break
             end
         end
-        self.viewedLog = self.log
     end
+    self.viewedLog = self.log
 
     if self.Window then
         self.Window:ResetToOverall()
@@ -879,8 +874,27 @@ end
 
 
 -----------------------------------------------------------------------------------------------
+-- Uninstall
+-----------------------------------------------------------------------------------------------
+-- Stops the timers, removes the window and drops every named handler (combat
+-- events, the MedUI hooks), so nothing keeps running after the package is gone.
+function MedDummyMeter.OnUninstall(_, packageName)
+    if packageName ~= "MedDummyMeter" then return end
+    deleteAllNamedTimers(kOwner)
+    local win = MedDummyMeter.Window
+    if win and win.wndMain then
+        win.wndMain:delete()
+        win.wndMain = nil
+    end
+    deleteAllNamedEventHandlers(kOwner)
+end
+
+registerNamedEventHandler(kOwner, "MDMUninstall", "sysUninstallPackage", MedDummyMeter.OnUninstall)
+
+
+-----------------------------------------------------------------------------------------------
 -- Bootstrap
 -----------------------------------------------------------------------------------------------
--- Window script initializes after this one, alow it time to to its stuff before
--- we init
-tempTimer(.1, [[MedDummyMeter:Init()]])
+-- The Window script loads after this one; give it a moment to define itself
+-- before we initialize.
+tempTimer(0.1, function() MedDummyMeter:Init() end)
