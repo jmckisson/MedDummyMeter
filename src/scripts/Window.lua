@@ -110,11 +110,11 @@ function Window:Init(meter)
         self.wndMain = nil
     end
 
+    -- No show() here: the container reloads the open/closed state it was left
+    -- in, and with nothing saved yet (a first install) it starts open.
     self:CreateWidgets()
     self:ApplyTheme()
     self:Refresh()
-
-    self.wndMain:show()
 end
 
 
@@ -199,7 +199,7 @@ function Window:CreateWidgets()
     ]], kHeaderBg))
     self.btnClear:echo("Clr", nil, "c9")
     self.btnClear:setClickCallback("MedDummyMeter_OnClear")
-    self.btnClear:setToolTip("Clear all combat data", 0)
+    self.btnClear:setToolTip("Clear the fight you are viewing (in Fight History: all fights)", 0)
 
     -- Close button
     self.btnClose = Geyser.Label:new({

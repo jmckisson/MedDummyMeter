@@ -14,7 +14,7 @@ MedDummyMeter tracks every damage tick the game emits and aggregates it across t
 
 ### Usage
 
-`/dm` - toggle the meter window on/off.
+`/dm` - toggle the meter window on/off. The window opens when you first install the package; after that it stays open or closed the way you left it.
 
 `/dmreport` - print a text report of the current view in your terminal.
 

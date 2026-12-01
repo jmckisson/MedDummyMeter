@@ -203,7 +203,6 @@ MedDummyMeter.Log = Log
 MedDummyMeter.log = nil           -- current Log (write target for combat events)
 MedDummyMeter.viewedLog = nil     -- Log shown in the UI (may be current or historical)
 MedDummyMeter.logHistory = {}     -- past logs (most recent first)
-MedDummyMeter.bInCombat = false
 MedDummyMeter.bCombatEnded = false  -- set on Combat.End, cleared on next event (lazy rollover)
 
 -- Event handlers and timers are registered by name under this owner, so a
@@ -380,7 +379,6 @@ function MedDummyMeter:OnCombatStart()
 
     if not self.log:IsActive() then
         self.log:Start()
-        self.bInCombat = true
         self:StartUpdateTimer()
     end
 end
@@ -394,7 +392,6 @@ function MedDummyMeter:OnCombatRound()
     -- Auto-start combat if not already active
     if not self.log:IsActive() then
         self.log:Start()
-        self.bInCombat = true
         self:StartUpdateTimer()
     end
 
@@ -409,7 +406,6 @@ function MedDummyMeter:OnCombatEnd()
 
     if self.log:IsActive() then
         self.log:Stop()
-        self.bInCombat = false
         self.bCombatEnded = true
         self:StopUpdateTimer()
 
@@ -440,7 +436,6 @@ function MedDummyMeter:OnCombatDamage()
     -- Auto-start combat if not already active
     if not self.log:IsActive() then
         self.log:Start()
-        self.bInCombat = true
         self:StartUpdateTimer()
     end
 
@@ -848,7 +843,6 @@ function MedDummyMeter:Clear(bAll)
     if bAll or self.viewedLog == self.log then
         -- the live fight is being thrown away, so its clock stops too
         self:StopUpdateTimer()
-        self.bInCombat = false
         self.bCombatEnded = false
         if bAll then
             self.logHistory = {}
@@ -883,6 +877,9 @@ function MedDummyMeter.OnUninstall(_, packageName)
     deleteAllNamedTimers(kOwner)
     local win = MedDummyMeter.Window
     if win and win.wndMain then
+        -- The window's place and open/closed state are otherwise only saved
+        -- when Mudlet exits; save now so an upgrade puts it back as it was.
+        win.wndMain:save()
         win.wndMain:delete()
         win.wndMain = nil
     end
