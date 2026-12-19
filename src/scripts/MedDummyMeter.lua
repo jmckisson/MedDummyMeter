@@ -53,7 +53,8 @@ local function NewSkillEntry(name)
     return {
         name = name,
         total = 0,
-        castCount = 0,
+        castCount = 0,   -- every use, misses included
+        hitCount = 0,    -- uses that did damage
         critCount = 0,
         totalCrit = 0,
         avg = 0,
@@ -128,11 +129,15 @@ end
 
 function Player:RecordRoundHit(roundNum, skillName, nAmount)
     local rd = self:GetRound(roundNum)
-    rd.hits = rd.hits + 1
+    -- the game reports a miss as a 0 damage event: a cast, but not a hit
+    if nAmount > 0 then
+        rd.hits = rd.hits + 1
+    end
     rd.damage = rd.damage + nAmount
     if not rd.skills[skillName] then
         rd.skills[skillName] = {count = 0, damage = 0}
     end
+    -- casts, so misses count here
     rd.skills[skillName].count = rd.skills[skillName].count + 1
     rd.skills[skillName].damage = rd.skills[skillName].damage + nAmount
 end
@@ -267,7 +272,12 @@ function MedDummyMeter:RolloverLog()
     local wasTrackingLive = (self.viewedLog == self.log)
     table.insert(self.logHistory, 1, self.log)
     while #self.logHistory > 30 do
-        table.remove(self.logHistory)
+        -- drop the oldest fight, but never the one on screen
+        local oldest = #self.logHistory
+        if self.logHistory[oldest] == self.viewedLog then
+            oldest = oldest - 1
+        end
+        table.remove(self.logHistory, oldest)
     end
     self:NewLog()
     if wasTrackingLive then
@@ -329,7 +339,7 @@ function MedDummyMeter:GetFightListEntries()
     for i, log in ipairs(fights) do
         local nTotal = totals[i]
         local nTime = log:GetCombatLength()
-        local isLive = (log == self.log)
+        local isLive = log:IsActive()
         local isViewed = (log == self.viewedLog)
 
         local label = log.name or "Current"
@@ -367,6 +377,10 @@ function MedDummyMeter:RegisterEvents()
     registerNamedEventHandler(kOwner, "MDMCombatEnd", "gmcp.Event.Combat.End", function()
         MedDummyMeter:OnCombatEnd()
     end)
+    -- no Combat.End arrives if the connection drops mid-fight
+    registerNamedEventHandler(kOwner, "MDMDisconnect", "sysDisconnectionEvent", function()
+        MedDummyMeter:EndFight()
+    end)
 end
 
 
@@ -401,6 +415,10 @@ function MedDummyMeter:OnCombatRound()
 
     self.log.currentRound = self.log.currentRound + 1
     self.log.totalRounds = self.log.currentRound
+
+    if self.Window then
+        self.Window:Refresh()
+    end
 end
 
 
@@ -408,6 +426,11 @@ function MedDummyMeter:OnCombatEnd()
     local data = gmcp.Event.Combat.End
     if not data then return end
 
+    self:EndFight()
+end
+
+
+function MedDummyMeter:EndFight()
     if self.log:IsActive() then
         self.log:Stop()
         self.bCombatEnded = true
@@ -483,16 +506,18 @@ function MedDummyMeter:TallySkill(skill, nAmount, strType, bCritical)
         skill.dmgType = strType
     end
 
+    -- A miss arrives as 0 damage. The average is how hard the skill hits when it
+    -- lands, so misses stay out of it (and out of min / max).
     if nAmount > 0 then
+        skill.hitCount = skill.hitCount + 1
         skill.total = skill.total + nAmount
+        skill.avg = skill.total / skill.hitCount
 
         if bCritical then
             skill.critCount = skill.critCount + 1
             skill.totalCrit = skill.totalCrit + nAmount
             skill.avgCrit = skill.totalCrit / skill.critCount
         end
-
-        skill.avg = skill.total / skill.castCount
 
         if nAmount > skill.max then
             skill.max = nAmount
@@ -523,6 +548,7 @@ function MedDummyMeter:OnUpdateTimer()
     if self.Window and self.Window.wndMain then
         self.Window:UpdateTimer()
         self.Window:UpdateTotal()
+        self.Window:UpdateHistory()
     end
 end
 
@@ -626,7 +652,7 @@ function MedDummyMeter:GetSkillDetail(strPlayerName, strSkillName)
 
     table.insert(tList, {name = "Total Damage", text = self:FormatAmount(skill.total)})
     table.insert(tList, {name = "Cast Count", text = format("%d", skill.castCount)})
-    table.insert(tList, {name = "Average", text = format("%.1f", skill.avg)})
+    table.insert(tList, {name = "Average Hit", text = format("%.1f", skill.avg)})
     table.insert(tList, {name = "Crit Count / Rate", text = format("%d (%.1f%%)", skill.critCount, pctCrit)})
 
     if skill.critCount > 0 then
@@ -645,8 +671,6 @@ function MedDummyMeter:GetSkillDetail(strPlayerName, strSkillName)
     local totalDmg = 0
     local maxCasts = 0
     local minCasts = nil
-    local maxDmg = 0
-    local minDmg = nil
 
     for roundNum, rd in pairs(player.rounds) do
         local info = rd.skills[skill.name]
@@ -656,8 +680,6 @@ function MedDummyMeter:GetSkillDetail(strPlayerName, strSkillName)
             totalDmg = totalDmg + info.damage
             if info.count > maxCasts then maxCasts = info.count end
             if not minCasts or info.count < minCasts then minCasts = info.count end
-            if info.damage > maxDmg then maxDmg = info.damage end
-            if not minDmg or info.damage < minDmg then minDmg = info.damage end
         end
     end
 
@@ -804,10 +826,11 @@ end
 -----------------------------------------------------------------------------------------------
 -- Formatters
 -----------------------------------------------------------------------------------------------
+-- The limits are where the smaller unit would round up to 1000 (or 60 seconds)
 function MedDummyMeter:FormatAmount(n)
-    if n >= 1000000 then
+    if n >= 999950 then
         return format("%.2fM", n / 1000000)
-    elseif n >= 1000 then
+    elseif n >= 999.5 then
         return format("%.1fK", n / 1000)
     else
         -- averages and DPS are fractional; %d needs a whole number
@@ -829,7 +852,7 @@ end
 
 
 function MedDummyMeter:SecondsToString(nSec)
-    if nSec >= 60 then
+    if nSec >= 59.95 then
         -- round once, so 119.7s reads 2m:0s rather than 1m:60s
         local whole = math.floor(nSec + 0.5)
         return format("%dm:%ds", math.floor(whole / 60), whole % 60)
@@ -879,15 +902,23 @@ end
 -- events, the MedUI hooks), so nothing keeps running after the package is gone.
 function MedDummyMeter.OnUninstall(_, packageName)
     if packageName ~= "MedDummyMeter" then return end
-    deleteAllNamedTimers(kOwner)
+    -- In a Muxlet pane the meter's parts belong to the pane, and deleting the
+    -- window would leave them behind. Bring them home first. MedUI does this
+    -- too, but its handler may run after this one.
+    if MedUI and MedUI.Mux and MedUI.Mux.unregisterExternal then
+        pcall(MedUI.Mux.unregisterExternal, "meddummymeter")
+    end
     local win = MedDummyMeter.Window
     if win and win.wndMain then
         -- The window's place and open/closed state are otherwise only saved
         -- when Mudlet exits; save now so an upgrade puts it back as it was.
-        win.wndMain:save()
-        win.wndMain:delete()
+        local wndMain = win.wndMain
+        wndMain:save()
         win.wndMain = nil
+        wndMain:delete()
     end
+    -- after the window, as bringing it home can redraw it and start a timer
+    deleteAllNamedTimers(kOwner)
     deleteAllNamedEventHandlers(kOwner)
 end
 

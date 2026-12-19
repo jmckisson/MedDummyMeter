@@ -59,6 +59,15 @@ local function hostedInMux()
     return MedUI and MedUI.Mux and MedUI.Mux.hosted and MedUI.Mux.hosted["meddummymeter"] ~= nil
 end
 
+local function sayHostedInMux()
+    cecho("\n<DeepSkyBlue>MedDummyMeter: the meter is in a Muxlet pane.\n")
+end
+
+-- Click callbacks fire for every mouse button
+local function notLeftClick(event)
+    return event and event.button ~= "LeftButton"
+end
+
 -- MedUI's theme can only be read once MedUI has loaded its options
 local function meduiThemeReady()
     return MedUI and MedUI.options and MedUI.getTheme and MedUI.applyThemeToAdjContainer and true or false
@@ -71,10 +80,10 @@ end
 MedDummyMeter_RowLeftClickHandlers = MedDummyMeter_RowLeftClickHandlers or {}
 MedDummyMeter_RowRightClickHandlers = MedDummyMeter_RowRightClickHandlers or {}
 
--- Click callbacks fire for every mouse button. A right-click belongs to the
--- release handler below; drilling in here first would delete the row under it.
+-- A right-click belongs to the release handler below; drilling in here first
+-- would delete the row under it.
 function MedDummyMeter_OnRowLeftClick(index, event)
-    if event and event.button ~= "LeftButton" then return end
+    if notLeftClick(event) then return end
     local handler = MedDummyMeter_RowLeftClickHandlers[index]
     if handler then handler() end
 end
@@ -100,6 +109,8 @@ function Window:Init(meter)
     self.animating = false
     self.themeAccent = nil
     self.footerTotal = 0
+    self.footerTime = nil
+    self.rowsPerPage = nil
     self.selectedPlayerName = nil
     self.selectedSkillName = nil
     self.selectedRoundNum = nil
@@ -226,7 +237,7 @@ function Window:CreateWidgets()
         name = "MedDummyMeter_List",
         x = 0, y = kHeaderHeight .. "px",
         width = "100%",
-        height = "-" .. (kHeaderHeight + kFooterHeight) .. "px",
+        height = "-" .. kFooterHeight .. "px",   -- down to the footer
     }, self.wndMain)
 
     -- Footer bar
@@ -304,8 +315,9 @@ function Window:CreateWidgets()
     self.lblTotal:echo("", nil, "r8")
 
     -- Footer right-click to go back
-    self.lblMode:setReleaseCallback("MedDummyMeter_OnFooterRelease")
-    self.lblTotal:setReleaseCallback("MedDummyMeter_OnFooterRelease")
+    for _, lbl in ipairs({self.lblMode, self.btnPrev, self.lblPage, self.btnNext, self.lblTotal}) do
+        lbl:setReleaseCallback("MedDummyMeter_OnFooterRelease")
+    end
 
     self.wndMain:setTitle("Dummy Damage Meter")
 
@@ -453,7 +465,8 @@ function Window:DisplaySkills()
 
     self.lblMode:echo("Skill Breakdown", nil, "l8")
 
-    self:SetTotal(nTotal)
+    local player = log.players[self.selectedPlayerName]
+    self:SetTotal(nTotal, player and player:GetActiveTime())
 
     self.lblEncounter:echo(esc(self.selectedPlayerName .. " - Skills"), nil, "l9")
 
@@ -500,7 +513,9 @@ function Window:DisplayRounds()
     local tList, nTotal = self.meter:GetRoundBreakdown(self.selectedPlayerName)
 
     self.lblMode:echo("Per-Round", nil, "l8")
-    self:SetTotal(nTotal)
+
+    local player = self.meter:GetLog().players[self.selectedPlayerName]
+    self:SetTotal(nTotal, player and player:GetActiveTime())
 
     self.lblEncounter:echo(esc(self.selectedPlayerName .. " - Rounds"), nil, "l9")
 
@@ -601,6 +616,8 @@ end
 function Window:GetVisibleRowCount()
     local availHeight = self.wndList:get_height()
     if availHeight <= 0 then
+        -- minimized: keep the rows as they were for when it is restored
+        if self.rowsPerPage then return self.rowsPerPage end
         availHeight = kWindowHeight - kHeaderHeight - kFooterHeight
     end
     return math.max(1, math.floor(availHeight / kRowHeight))
@@ -610,9 +627,19 @@ end
 function Window:UpdatePagination()
     local total = self.pageData and #self.pageData or 0
     local perPage = self:GetVisibleRowCount()
+    self.rowsPerPage = perPage
     self.totalPages = math.max(1, math.ceil(total / perPage))
     self.currentPage = math.max(1, math.min(self.currentPage, self.totalPages))
     self:UpdatePageControls()
+end
+
+
+-- Called whenever the window or its Muxlet pane changes size; redraws only if
+-- a different number of rows fits now.
+function Window:OnResize()
+    if self.wndMain and self.rowsPerPage and self:GetVisibleRowCount() ~= self.rowsPerPage then
+        self:Refresh()
+    end
 end
 
 
@@ -623,18 +650,14 @@ function Window:UpdatePageControls()
 
         if self.currentPage > 1 then
             self.btnPrev:echo("&lt;", nil, "c8")
-            self.btnPrev:disableClickthrough()
         else
             self.btnPrev:echo(" ", nil, "c8")
-            self.btnPrev:enableClickthrough()
         end
 
         if self.currentPage < self.totalPages then
             self.btnNext:echo("&gt;", nil, "c8")
-            self.btnNext:disableClickthrough()
         else
             self.btnNext:echo(" ", nil, "c8")
-            self.btnNext:enableClickthrough()
         end
     else
         self.lblPage:echo("", nil, "c8")
@@ -659,18 +682,11 @@ function Window:RenderCurrentPage()
 end
 
 
-function Window:RenderGaugeSlice(startIdx, endIdx)
-    local tList = self.pageData
-    local onClickFn = self.pageClickFn
-    local nNeeded = endIdx - startIdx + 1
-    local nExisting = #self.rows
-
-    local goBack = function()
-        MedDummyMeter.Window:GoBack()
-    end
-
-    -- Remove excess rows
-    for i = nExisting, nNeeded + 1, -1 do
+-- Rows are reused from one refresh to the next, as replacing them on every hit
+-- flickers and loses a click in progress. Every change of view goes through
+-- ClearRows, so gauges and stat labels never mix.
+function Window:TrimRows(nNeeded)
+    for i = #self.rows, math.max(0, nNeeded) + 1, -1 do
         self.rows[i]:hide()
         self.rows[i]:delete()
         self.rows[i] = nil
@@ -679,6 +695,19 @@ function Window:RenderGaugeSlice(startIdx, endIdx)
         MedDummyMeter_RowLeftClickHandlers[i] = nil
         MedDummyMeter_RowRightClickHandlers[i] = nil
     end
+end
+
+
+function Window:RenderGaugeSlice(startIdx, endIdx)
+    local tList = self.pageData
+    local onClickFn = self.pageClickFn
+    local nNeeded = endIdx - startIdx + 1
+
+    local goBack = function()
+        MedDummyMeter.Window:GoBack()
+    end
+
+    self:TrimRows(nNeeded)
 
     for row = 1, nNeeded do
         local dataIdx = startIdx + row - 1
@@ -699,6 +728,7 @@ function Window:RenderGaugeSlice(startIdx, endIdx)
                 v_policy = Geyser.Fixed,
             }, self.wndList)
 
+            gauge:setValue(0)   -- grows from empty; a new gauge starts out full
             self.rows[row] = gauge
             self.rowCurrentValues[row] = 0
         end
@@ -748,37 +778,40 @@ end
 
 
 function Window:RenderStatSlice(startIdx, endIdx)
-    -- Save page state before ClearRows wipes it
     local tList = self.pageData
-    local pageType = self.pageType
-    self:ClearRows()
-    self.pageData = tList
-    self.pageType = pageType
+    local nNeeded = endIdx - startIdx + 1
 
     local goBack = function()
         MedDummyMeter.Window:GoBack()
     end
 
-    for row = 1, endIdx - startIdx + 1 do
+    self:TrimRows(nNeeded)
+
+    for row = 1, nNeeded do
         local dataIdx = startIdx + row - 1
         local entry = tList[dataIdx]
         local rowName = format("MedDummyMeter_Row_%d", row)
         local bgColor = (row % 2 == 0) and kRowBgDark or kRowBgLight
 
-        local lbl = Geyser.Label:new({
-            name = rowName,
-            x = 0, y = 0,
-            width = "100%",
-            height = kRowHeight .. "px",
-            v_policy = Geyser.Fixed,
-            fgColor = kTextColor,
-            fontSize = 9,
-        }, self.wndList)
+        local lbl = self.rows[row]
+        if not lbl then
+            lbl = Geyser.Label:new({
+                name = rowName,
+                x = 0, y = 0,
+                width = "100%",
+                height = kRowHeight .. "px",
+                v_policy = Geyser.Fixed,
+                fgColor = kTextColor,
+                fontSize = 9,
+            }, self.wndList)
 
-        lbl:setStyleSheet(format([[
-            background-color: %s;
-            border: none;
-        ]], bgColor.start))
+            lbl:setStyleSheet(format([[
+                background-color: %s;
+                border: none;
+            ]], bgColor.start))
+            lbl:setReleaseCallback("MedDummyMeter_OnRowRightClick", row)
+            self.rows[row] = lbl
+        end
 
         local html = format([[
             <table width="100%%" cellpadding="0" cellspacing="0" style="color: %s; font-size: 9pt;">
@@ -790,9 +823,6 @@ function Window:RenderStatSlice(startIdx, endIdx)
         lbl:rawEcho(html)
 
         MedDummyMeter_RowRightClickHandlers[row] = goBack
-        lbl:setReleaseCallback("MedDummyMeter_OnRowRightClick", row)
-
-        table.insert(self.rows, lbl)
     end
 end
 
@@ -800,7 +830,7 @@ end
 function Window:PagePrev()
     if self.currentPage > 1 then
         self.currentPage = self.currentPage - 1
-        self:UpdatePageControls()
+        self:UpdatePagination()
         self:RenderCurrentPage()
     end
 end
@@ -809,7 +839,7 @@ end
 function Window:PageNext()
     if self.currentPage < self.totalPages then
         self.currentPage = self.currentPage + 1
-        self:UpdatePageControls()
+        self:UpdatePagination()
         self:RenderCurrentPage()
     end
 end
@@ -933,23 +963,39 @@ function Window:UpdateTimer()
 end
 
 
--- Damage total shown in the footer with its DPS; 0 leaves the footer blank
-function Window:SetTotal(nTotal)
+-- Damage total shown in the footer with its DPS; 0 leaves the footer blank.
+-- nTime is a single player's active time (first hit to latest), which that
+-- player's rows and reports use too. Without it, DPS covers the whole fight.
+function Window:SetTotal(nTotal, nTime)
     self.footerTotal = nTotal
+    self.footerTime = nTime
     self:UpdateTotal()
 end
 
 
--- DPS falls as a live fight runs on, so this is redrawn along with the clock
--- and not only when a hit lands.
+-- Group DPS falls as a live fight runs on, so this is redrawn along with the
+-- clock and not only when a hit lands.
 function Window:UpdateTotal()
     if not self.wndMain then return end
 
     local log = self.meter:GetLog()
     if log and self.footerTotal > 0 then
-        self.lblTotal:echo(self.meter:FormatAmountDPS(self.footerTotal, log:GetCombatLength()), nil, "r8")
+        local nTime = self.footerTime or log:GetCombatLength()
+        self.lblTotal:echo(self.meter:FormatAmountDPS(self.footerTotal, nTime), nil, "r8")
     else
         self.lblTotal:echo("", nil, "r8")
+    end
+end
+
+
+-- The live fight's row in the history shows its length, so keep that moving
+-- too. Once a second is enough, as it redraws the whole list.
+function Window:UpdateHistory()
+    if self.mode ~= MODE_FIGHT_HISTORY then return end
+    local now = os.time()
+    if now ~= self.historyDrawnAt then
+        self.historyDrawnAt = now
+        self:Refresh()
     end
 end
 
@@ -976,7 +1022,7 @@ function Window:Toggle()
     -- In a Muxlet pane the window's own frame is empty; showing it would
     -- only put a blank box on screen.
     if hostedInMux() then
-        cecho("\n<DeepSkyBlue>MedDummyMeter: the meter is in a Muxlet pane.\n")
+        sayHostedInMux()
         return
     end
     if self.wndMain then
@@ -992,24 +1038,34 @@ end
 -----------------------------------------------------------------------------------------------
 -- Global Button Callbacks
 -----------------------------------------------------------------------------------------------
-function MedDummyMeter_OnClear()
+function MedDummyMeter_OnClear(event)
+    if notLeftClick(event) then return end
     local bAll = (MedDummyMeter.Window.mode == MODE_FIGHT_HISTORY)
     MedDummyMeter:Clear(bAll)
 end
 
-function MedDummyMeter_OnReport()
+function MedDummyMeter_OnReport(event)
+    if notLeftClick(event) then return end
     MedDummyMeter:Report()
 end
 
-function MedDummyMeter_OnClose()
+function MedDummyMeter_OnClose(event)
+    if notLeftClick(event) then return end
+    -- the pane holds the meter, so there is no window to close
+    if hostedInMux() then
+        sayHostedInMux()
+        return
+    end
     MedDummyMeter.Window:Hide()
 end
 
-function MedDummyMeter_OnPagePrev()
+function MedDummyMeter_OnPagePrev(event)
+    if notLeftClick(event) then return end
     MedDummyMeter.Window:PagePrev()
 end
 
-function MedDummyMeter_OnPageNext()
+function MedDummyMeter_OnPageNext(event)
+    if notLeftClick(event) then return end
     MedDummyMeter.Window:PageNext()
 end
 
@@ -1037,7 +1093,7 @@ local function stackBoxes(w)
     w.wndHeader:move(0, 0)
     w.wndHeader:resize("100%", kHeaderHeight .. "px")
     w.wndList:move(0, kHeaderHeight .. "px")
-    w.wndList:resize("100%", "-" .. (kHeaderHeight + kFooterHeight) .. "px")
+    w.wndList:resize("100%", "-" .. kFooterHeight .. "px")
     w.wndFooter:move(0, "-" .. kFooterHeight .. "px")
     w.wndFooter:resize("100%", kFooterHeight .. "px")
 end
@@ -1061,7 +1117,11 @@ function MedDummyMeter.registerWithMedUI()
         end,
         home    = function() return MedDummyMeter.Window.wndMain end,
 
-        layout  = function() stackBoxes(MedDummyMeter.Window) end,
+        layout  = function()
+            stackBoxes(MedDummyMeter.Window)
+            MedDummyMeter.Window:OnResize()
+        end,
+        resize  = function() MedDummyMeter.Window:OnResize() end,
 
         restore = function()
             local w = MedDummyMeter.Window
@@ -1072,9 +1132,15 @@ function MedDummyMeter.registerWithMedUI()
             end
             stackBoxes(w)
             home:show()
+            w:OnResize()
         end,
     })
 end
+
+registerNamedEventHandler(kOwner, "MDMResize", "AdjustableContainerReposition", function(_, name)
+    local win = MedDummyMeter.Window
+    if win and win.wndMain and name == win.wndMain.name then win:OnResize() end
+end)
 
 registerNamedEventHandler(kOwner, "MDMMedUIReady", "MedUIMuxReady", MedDummyMeter.registerWithMedUI)
 MedDummyMeter.registerWithMedUI()

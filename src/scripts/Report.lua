@@ -260,7 +260,7 @@ function MedDummyMeter:ReportFightHistory()
         local timeStr = log.startTime and os.date("%m/%d %H:%M", log.startTime) or "--/-- --:--"
         local durStr = self:SecondsToString(log:GetCombatLength())
         local viewedMark = (log == self.viewedLog) and "*" or " "
-        local liveMark = (log == self.log) and "  (Live)" or ""
+        local liveMark = log:IsActive() and "  (Live)" or ""
 
         local topName = topPlayer and topPlayer.strName or ""
         local topClass = topPlayer and topPlayer.strClass
