@@ -124,13 +124,18 @@ end
 -----------------------------------------------------------------------------------------------
 -- Skill Detail Report
 -----------------------------------------------------------------------------------------------
-function MedDummyMeter:ReportSkillDetail(playerName, skill)
-    if not skill then return self:ReportSkills(playerName) end
+function MedDummyMeter:ReportSkillDetail(playerName, skillName)
+    if not playerName or not skillName then return self:ReportSkills(playerName) end
 
-    decho("\n<255,255,255><b>--- Skill Detail: " .. skill.name .. " (" .. (playerName or "Unknown") .. ") ---</b>" .. reset() .. "\n")
+    local tList = self:GetSkillDetail(playerName, skillName)
+    if #tList == 0 then
+        decho("\n<255,128,0>No " .. skillName .. " recorded for " .. playerName .. ".\n")
+        return
+    end
+
+    decho("\n<255,255,255><b>--- Skill Detail: " .. skillName .. " (" .. playerName .. ") ---</b>" .. reset() .. "\n")
     separator()
 
-    local tList = self:GetSkillDetail(skill, playerName)
     for _, row in ipairs(tList) do
         statLine(row.name, row.text)
     end
@@ -297,7 +302,7 @@ function MedDummyMeter:Report()
     end
 
     if mode == "skill_detail" then
-        self:ReportSkillDetail(win.selectedPlayerName, win.selectedSkill)
+        self:ReportSkillDetail(win.selectedPlayerName, win.selectedSkillName)
     elseif mode == "skills" then
         self:ReportSkills(win.selectedPlayerName)
     elseif mode == "round_detail" then

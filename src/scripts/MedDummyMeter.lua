@@ -272,6 +272,10 @@ function MedDummyMeter:RolloverLog()
     self:NewLog()
     if wasTrackingLive then
         self.viewedLog = self.log
+        -- don't leave the old fight's rows up under the new fight's clock
+        if self.Window then
+            self.Window:Refresh()
+        end
     end
 end
 
@@ -515,9 +519,10 @@ function MedDummyMeter:StopUpdateTimer()
 end
 
 function MedDummyMeter:OnUpdateTimer()
-    -- Update the elapsed time display
+    -- Update the elapsed time and the DPS that depends on it
     if self.Window and self.Window.wndMain then
         self.Window:UpdateTimer()
+        self.Window:UpdateTotal()
     end
 end
 
@@ -606,11 +611,14 @@ function MedDummyMeter:GetSkillBreakdown(strPlayerName)
 end
 
 
--- Get skill detail for a single skill
--- @param skill SkillEntry table
--- @param strPlayerName Optional player name to compute per-round cast stats
--- @return tList of stat rows
-function MedDummyMeter:GetSkillDetail(skill, strPlayerName)
+--- Get skill detail for a single skill in the viewed fight
+-- @param strPlayerName The player name
+-- @param strSkillName The skill name
+-- @return tList of stat rows, empty if the player hasn't used the skill in this fight
+function MedDummyMeter:GetSkillDetail(strPlayerName, strSkillName)
+    local log = self:GetLog()
+    local player = log and log.players[strPlayerName]
+    local skill = player and player.damageOut[strSkillName]
     if not skill then return {} end
 
     local tList = {}
@@ -631,39 +639,33 @@ function MedDummyMeter:GetSkillDetail(skill, strPlayerName)
     end
 
     -- Per-round cast and damage stats (only across rounds where this skill was used)
-    if strPlayerName then
-        local log = self:GetLog()
-        local player = log and log.players[strPlayerName]
-        if player then
-            local roundCount = 0
-            local totalCasts = 0
-            local totalDmg = 0
-            local maxCasts = 0
-            local minCasts = nil
-            local maxDmg = 0
-            local minDmg = nil
+    local roundCount = 0
+    local totalCasts = 0
+    local totalDmg = 0
+    local maxCasts = 0
+    local minCasts = nil
+    local maxDmg = 0
+    local minDmg = nil
 
-            for _, rd in pairs(player.rounds) do
-                local info = rd.skills[skill.name]
-                if info and info.count > 0 then
-                    roundCount = roundCount + 1
-                    totalCasts = totalCasts + info.count
-                    totalDmg = totalDmg + info.damage
-                    if info.count > maxCasts then maxCasts = info.count end
-                    if not minCasts or info.count < minCasts then minCasts = info.count end
-                    if info.damage > maxDmg then maxDmg = info.damage end
-                    if not minDmg or info.damage < minDmg then minDmg = info.damage end
-                end
-            end
-
-            if roundCount > 0 then
-                table.insert(tList, {name = "Rounds Used", text = format("%d", roundCount)})
-                table.insert(tList, {name = "Avg Casts/Round", text = format("%.1f", totalCasts / roundCount)})
-                table.insert(tList, {name = "Max Casts/Round", text = format("%d", maxCasts)})
-                table.insert(tList, {name = "Min Casts/Round", text = format("%d", minCasts or 0)})
-                table.insert(tList, {name = "Avg Dmg/Round", text = self:FormatAmount(totalDmg / roundCount)})
-            end
+    for _, rd in pairs(player.rounds) do
+        local info = rd.skills[skill.name]
+        if info and info.count > 0 then
+            roundCount = roundCount + 1
+            totalCasts = totalCasts + info.count
+            totalDmg = totalDmg + info.damage
+            if info.count > maxCasts then maxCasts = info.count end
+            if not minCasts or info.count < minCasts then minCasts = info.count end
+            if info.damage > maxDmg then maxDmg = info.damage end
+            if not minDmg or info.damage < minDmg then minDmg = info.damage end
         end
+    end
+
+    if roundCount > 0 then
+        table.insert(tList, {name = "Rounds Used", text = format("%d", roundCount)})
+        table.insert(tList, {name = "Avg Casts/Round", text = format("%.1f", totalCasts / roundCount)})
+        table.insert(tList, {name = "Max Casts/Round", text = format("%d", maxCasts)})
+        table.insert(tList, {name = "Min Casts/Round", text = format("%d", minCasts or 0)})
+        table.insert(tList, {name = "Avg Dmg/Round", text = self:FormatAmount(totalDmg / roundCount)})
     end
 
     return tList

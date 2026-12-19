@@ -96,8 +96,9 @@ function Window:Init(meter)
     self.rowTargetValues = {}
     self.animating = false
     self.themeAccent = nil
+    self.footerTotal = 0
     self.selectedPlayerName = nil
-    self.selectedSkill = nil
+    self.selectedSkillName = nil
     self.selectedRoundNum = nil
     self.currentPage = 1
     self.totalPages = 1
@@ -376,12 +377,7 @@ function Window:DisplayOverall()
     self.lblMode:echo("Damage Done", nil, "l8")
 
     local log = self.meter:GetLog()
-    local nTime = log:GetCombatLength()
-    if nTotal > 0 then
-        self.lblTotal:echo(self.meter:FormatAmountDPS(nTotal, nTime), nil, "r8")
-    else
-        self.lblTotal:echo("", nil, "r8")
-    end
+    self:SetTotal(nTotal)
 
     -- Update encounter name
     self.lblEncounter:echo(esc(log.name or "MedDummyMeter"), nil, "l9")
@@ -402,7 +398,7 @@ function Window:DisplayFightHistory()
     local tList, nFights = self.meter:GetFightListEntries()
 
     self.lblMode:echo(format("Fights (%d)", nFights), nil, "l8")
-    self.lblTotal:echo("", nil, "r8")
+    self:SetTotal(0)
     self.lblEncounter:echo("Fight History", nil, "l9")
 
     if #tList == 0 then
@@ -454,12 +450,7 @@ function Window:DisplaySkills()
 
     self.lblMode:echo("Skill Breakdown", nil, "l8")
 
-    local nTime = log:GetCombatLength()
-    if nTotal > 0 then
-        self.lblTotal:echo(self.meter:FormatAmountDPS(nTotal, nTime), nil, "r8")
-    else
-        self.lblTotal:echo("", nil, "r8")
-    end
+    self:SetTotal(nTotal)
 
     self.lblEncounter:echo(esc(self.selectedPlayerName .. " - Skills"), nil, "l9")
 
@@ -471,7 +462,7 @@ function Window:DisplaySkills()
             self:Refresh()
         elseif entry and entry.skill then
             -- Left click drills into skill detail
-            self.selectedSkill = entry.skill
+            self.selectedSkillName = entry.skill.name
             self:PushMode(MODE_SKILL_DETAIL)
             self:Refresh()
         end
@@ -480,17 +471,17 @@ end
 
 
 function Window:DisplaySkillDetail()
-    if not self.selectedSkill then
+    if not self.selectedSkillName then
         self:PopMode()
         self:Refresh()
         return
     end
 
-    local tList = self.meter:GetSkillDetail(self.selectedSkill, self.selectedPlayerName)
+    local tList = self.meter:GetSkillDetail(self.selectedPlayerName, self.selectedSkillName)
 
     self.lblMode:echo("Skill Detail", nil, "l8")
-    self.lblTotal:echo("", nil, "r8")
-    self.lblEncounter:echo(esc(self.selectedSkill.name), nil, "l9")
+    self:SetTotal(0)
+    self.lblEncounter:echo(esc(self.selectedSkillName), nil, "l9")
 
     self:BuildStatRows(tList)
 end
@@ -506,14 +497,7 @@ function Window:DisplayRounds()
     local tList, nTotal = self.meter:GetRoundBreakdown(self.selectedPlayerName)
 
     self.lblMode:echo("Per-Round", nil, "l8")
-
-    local log = self.meter:GetLog()
-    local nTime = log:GetCombatLength()
-    if nTotal > 0 then
-        self.lblTotal:echo(self.meter:FormatAmountDPS(nTotal, nTime), nil, "r8")
-    else
-        self.lblTotal:echo("", nil, "r8")
-    end
+    self:SetTotal(nTotal)
 
     self.lblEncounter:echo(esc(self.selectedPlayerName .. " - Rounds"), nil, "l9")
 
@@ -538,7 +522,7 @@ function Window:DisplayRoundDetail()
     local tList = self.meter:GetRoundDetail(self.selectedPlayerName, self.selectedRoundNum)
 
     self.lblMode:echo("Round Detail", nil, "l8")
-    self.lblTotal:echo("", nil, "r8")
+    self:SetTotal(0)
 
     local label = self.selectedRoundNum == 0 and "Pre-round" or format("Round %d", self.selectedRoundNum)
     self.lblEncounter:echo(esc(self.selectedPlayerName .. " - " .. label), nil, "l9")
@@ -557,7 +541,7 @@ function Window:DisplayRoundStats()
     local tList = self.meter:GetRoundStats(self.selectedPlayerName)
 
     self.lblMode:echo("Round Stats", nil, "l8")
-    self.lblTotal:echo("", nil, "r8")
+    self:SetTotal(0)
     self.lblEncounter:echo(esc(self.selectedPlayerName .. " - Round Stats"), nil, "l9")
 
     self:BuildStatRows(tList)
@@ -900,7 +884,7 @@ function Window:ResetToOverall()
     self.mode = MODE_OVERALL
     self.modeStack = {}
     self.selectedPlayerName = nil
-    self.selectedSkill = nil
+    self.selectedSkillName = nil
     self.selectedRoundNum = nil
     self.currentPage = 1
 end
@@ -913,7 +897,7 @@ function Window:PopMode()
         local prevMode = table.remove(self.modeStack)
         -- Clear selection state for the mode we're leaving
         if self.mode == MODE_SKILL_DETAIL then
-            self.selectedSkill = nil
+            self.selectedSkillName = nil
         elseif self.mode == MODE_SKILLS then
             self.selectedPlayerName = nil
         elseif self.mode == MODE_ROUND_DETAIL then
@@ -925,7 +909,7 @@ function Window:PopMode()
     else
         self.mode = MODE_OVERALL
         self.selectedPlayerName = nil
-        self.selectedSkill = nil
+        self.selectedSkillName = nil
         self.selectedRoundNum = nil
     end
 end
@@ -942,6 +926,27 @@ function Window:UpdateTimer()
         self.lblTimer:echo(log:GetTimeString(), nil, "c9")
     else
         self.lblTimer:echo("0.0s", nil, "c9")
+    end
+end
+
+
+-- Damage total shown in the footer with its DPS; 0 leaves the footer blank
+function Window:SetTotal(nTotal)
+    self.footerTotal = nTotal
+    self:UpdateTotal()
+end
+
+
+-- DPS falls as a live fight runs on, so this is redrawn along with the clock
+-- and not only when a hit lands.
+function Window:UpdateTotal()
+    if not self.wndMain then return end
+
+    local log = self.meter:GetLog()
+    if log and self.footerTotal > 0 then
+        self.lblTotal:echo(self.meter:FormatAmountDPS(self.footerTotal, log:GetCombatLength()), nil, "r8")
+    else
+        self.lblTotal:echo("", nil, "r8")
     end
 end
 
