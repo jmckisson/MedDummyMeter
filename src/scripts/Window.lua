@@ -71,7 +71,10 @@ end
 MedDummyMeter_RowLeftClickHandlers = MedDummyMeter_RowLeftClickHandlers or {}
 MedDummyMeter_RowRightClickHandlers = MedDummyMeter_RowRightClickHandlers or {}
 
-function MedDummyMeter_OnRowLeftClick(index)
+-- Click callbacks fire for every mouse button. A right-click belongs to the
+-- release handler below; drilling in here first would delete the row under it.
+function MedDummyMeter_OnRowLeftClick(index, event)
+    if event and event.button ~= "LeftButton" then return end
     local handler = MedDummyMeter_RowLeftClickHandlers[index]
     if handler then handler() end
 end

@@ -638,7 +638,8 @@ function MedDummyMeter:GetSkillDetail(strPlayerName, strSkillName)
             self:FormatAmount(skill.min), self:FormatAmount(skill.max))})
     end
 
-    -- Per-round cast and damage stats (only across rounds where this skill was used)
+    -- Per-round cast and damage stats (only across rounds where this skill was
+    -- used; pre-round hits, kept as round 0, are not part of any round)
     local roundCount = 0
     local totalCasts = 0
     local totalDmg = 0
@@ -647,9 +648,9 @@ function MedDummyMeter:GetSkillDetail(strPlayerName, strSkillName)
     local maxDmg = 0
     local minDmg = nil
 
-    for _, rd in pairs(player.rounds) do
+    for roundNum, rd in pairs(player.rounds) do
         local info = rd.skills[skill.name]
-        if info and info.count > 0 then
+        if roundNum > 0 and info and info.count > 0 then
             roundCount = roundCount + 1
             totalCasts = totalCasts + info.count
             totalDmg = totalDmg + info.damage
@@ -746,6 +747,8 @@ end
 
 
 --- Get round summary stats for a player (avg hits/round, avg damage/round, etc.)
+-- Covers every round of the fight, including those where the player landed
+-- nothing. Pre-round hits (round 0) are listed on their own, outside the averages.
 -- @param strPlayerName The player name
 -- @return tList of stat rows
 function MedDummyMeter:GetRoundStats(strPlayerName)
@@ -758,22 +761,22 @@ function MedDummyMeter:GetRoundStats(strPlayerName)
     local tList = {}
     local totalHits = 0
     local totalDmg = 0
-    local roundCount = 0
+    local roundCount = log.totalRounds
     local maxHits = 0
     local maxDmg = 0
     local minHits = nil
     local multiHitRounds = 0
 
-    for _, rd in pairs(player.rounds) do
-        if rd.hits > 0 then
-            roundCount = roundCount + 1
-            totalHits = totalHits + rd.hits
-            totalDmg = totalDmg + rd.damage
-            if rd.hits > maxHits then maxHits = rd.hits end
-            if rd.damage > maxDmg then maxDmg = rd.damage end
-            if not minHits or rd.hits < minHits then minHits = rd.hits end
-            if rd.hits > 1 then multiHitRounds = multiHitRounds + 1 end
-        end
+    for roundNum = 1, roundCount do
+        local rd = player.rounds[roundNum]   -- nil if nothing landed that round
+        local hits = rd and rd.hits or 0
+        local damage = rd and rd.damage or 0
+        totalHits = totalHits + hits
+        totalDmg = totalDmg + damage
+        if hits > maxHits then maxHits = hits end
+        if damage > maxDmg then maxDmg = damage end
+        if not minHits or hits < minHits then minHits = hits end
+        if hits > 1 then multiHitRounds = multiHitRounds + 1 end
     end
 
     table.insert(tList, {name = "Rounds Tracked", text = format("%d", roundCount)})
